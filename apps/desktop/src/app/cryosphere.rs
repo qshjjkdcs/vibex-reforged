@@ -82,8 +82,8 @@ impl VibexWorkbench {
                     .label(locale::text("Usage", "用量", "用量"))
                     .on_click(cx.listener(|this, _, _, cx| this.open_usage(None, cx))),
             );
-        v_flex()
-            .mt_4()
+        let cards = self.thread_cards(width, cx);
+        let panel = v_flex()
             .p_2()
             .gap_1()
             .w_full()
@@ -105,6 +105,14 @@ impl VibexWorkbench {
             .children(recent.into_iter().map(|(_, session, state, unread)| {
                 self.cryosphere_session(session, state, unread, width, cx)
             }))
+            .into_any_element();
+        v_flex()
+            .mt_3()
+            .gap_2()
+            .w_full()
+            .min_w_0()
+            .children(cards)
+            .child(panel)
             .into_any_element()
     }
 

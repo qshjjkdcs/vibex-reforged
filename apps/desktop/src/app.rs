@@ -397,6 +397,7 @@ mod pane_and_workbench_types;
 pub(in crate::app) use pane_and_workbench_types::*;
 mod composer_actions;
 mod composer_render;
+mod agent_threads;
 mod cryosphere;
 mod delegation_and_stall;
 mod helpers_layout_composer;
@@ -1657,6 +1658,7 @@ pub struct VibexWorkbench {
     sidebar_auto_archive_task: Option<Task<()>>,
     sidebar_organization_task: Option<Task<()>>,
     session_group_presentation_task: Option<Task<()>>,
+    threads: agent_threads::ThreadPanel,
     session_group_presentation_recovery_pending: bool,
     new_session_agent_drop_target: Option<NewSessionAgentDropTarget>,
     collapsed_project_restore: Option<BTreeSet<String>>,

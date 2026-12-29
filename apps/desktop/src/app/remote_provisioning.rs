@@ -3833,6 +3833,7 @@ impl VibexWorkbench {
         self.runtime_status = RuntimeStatus::Ready;
         self.runtime_note = None;
         self.runtime = Some(runtime.clone());
+        self.watch_agent_threads(runtime.vibex_use(),cx);
         runtime
             .vibex_use()
             .attach_plugin_tools(self.plugin_slots.host.tool_bridge.clone());

@@ -1310,6 +1310,10 @@ impl VibexWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.threads.open && self.threads_available() && theme::cryosphere(cx.theme().is_dark())
+        {
+            return self.thread_panel(column_width, cx);
+        }
         // A chip tuning recorded by a callback that could not touch the input
         // is applied here, where a window is available. It goes through the
         // same writer the cascade uses, so there is one way to edit a token.

@@ -803,6 +803,7 @@ impl VibexWorkbench {
             sidebar_auto_archive_task: None,
             sidebar_organization_task: None,
             session_group_presentation_task: None,
+            threads: Default::default(),
             session_group_presentation_recovery_pending: false,
             new_session_agent_drop_target: None,
             collapsed_project_restore: None,
