@@ -653,7 +653,9 @@ impl MessageSubmissionCoordinator {
             ));
         }
 
-        if let Some(dispatcher) = self.dispatcher.upgrade() {
+        if !vibex_db::agent_threads::advisory(&request.provenance)
+            && let Some(dispatcher) = self.dispatcher.upgrade()
+        {
             dispatcher.dismiss_waiting_ui_surfaces(&request.session_id, "user_sent_message");
         }
 
@@ -1131,6 +1133,38 @@ impl MessageSubmissionCoordinator {
         loop {
             let current = self.required_submission(&record.submission_id)?;
             if current.status != MessageSubmissionStatus::AwaitingRuntime {
+                return Ok(());
+            }
+            // An advisory handoff may only use the already selected runtime.
+            // Never initialize, switch accounts, or retry a stale selection for it.
+            if current
+                .message_idempotency_key
+                .starts_with(vibex_db::agent_threads::KEY_PREFIX)
+                && let Some(payload) = MessageSubmissionRepository::get_payload(
+                    &self.open_connection()?,
+                    &current.submission_id,
+                )?
+                && vibex_db::agent_threads::advisory(&payload.request.provenance)
+            {
+                let state = self
+                    .runtime_selection
+                    .get_selection_state(&current.session_id)?;
+                if state.status != SessionRuntimeSelectionStatus::Ready
+                    || state.pending_switch_id.is_some()
+                    || state.desired != current.desired_runtime_selection
+                    || state.effective != state.desired
+                {
+                    return Err(vibex_db::agent_threads::denied());
+                }
+                let conn = self.open_connection()?;
+                vibex_db::authorize_vibex_use_submission(&conn, &payload.request, true)?;
+                MessageSubmissionRepository::advance_status(
+                    &conn,
+                    &current.submission_id,
+                    MessageSubmissionStatus::AwaitingRuntime,
+                    MessageSubmissionStatus::ReadyToDispatch,
+                )?;
+                self.record_queue_wait(&current, RuntimeMetricResult::Success);
                 return Ok(());
             }
             let state = match self
@@ -1624,7 +1658,41 @@ impl MessageSubmissionCoordinator {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let advisory = vibex_db::agent_threads::advisory(&payload.request.provenance);
+        if advisory {
+            vibex_db::authorize_vibex_use_submission(
+                &self.open_connection()?,
+                &payload.request,
+                true,
+            )?;
+        }
         let _runtime_lease: Option<RuntimeLeaseGuard> = match lifecycle {
+            Some(lifecycle) if advisory => {
+                let snapshot = lifecycle.snapshot(&record.session_id)?;
+                let attachment = snapshot
+                    .attachment
+                    .filter(|a| {
+                        a.status == vibex_core::RuntimeAttachmentStatus::Ready
+                            && a.pending_permissions.is_empty()
+                            && a.active_message.is_none()
+                    })
+                    .ok_or_else(vibex_db::agent_threads::denied)?;
+                if snapshot.materialization_status
+                    != vibex_core::RuntimeMaterializationStatus::Available
+                {
+                    return Err(vibex_db::agent_threads::denied());
+                }
+                Some(
+                    lifecycle
+                        .acquire_internal(
+                            record.session_id.clone(),
+                            crate::runtime_lifecycle::attachment_target(&attachment),
+                            RuntimeLeaseRole::BackgroundWorker,
+                            format!("submission:{}", record.submission_id.as_str()),
+                        )
+                        .await?,
+                )
+            }
             Some(lifecycle) => Some(
                 lifecycle
                     .materialize_internal(

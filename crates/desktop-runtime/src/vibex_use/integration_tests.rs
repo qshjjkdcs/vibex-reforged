@@ -2499,117 +2499,119 @@ async fn archive_and_unarchive_reject_initializing_and_closed_children() {
     );
 }
 
-#[tokio::test]
-async fn blocking_ui_surface_cancel_falls_back_and_live_waiter_does_not_duplicate() {
-    use std::sync::Mutex;
+mod agent_threads;
+use std::sync::Mutex;
+use vibex_core::SubmitUiSurfaceRequest;
+use vibex_db::UiSurfaceRepository;
 
-    use async_trait::async_trait;
-    use vibex_core::{
-        AcpAdapterId, AgentSessionRuntimeSelectionState, BindingState, NativeStateHomeId,
-        ProviderKind, ProviderProfileId, RuntimeBinding, RuntimeBindingId,
-        SessionRuntimeConfigState, SessionRuntimeSelectionStatus,
-        SetDesiredAgentSessionRuntimeRequest, SubmitUiSurfaceRequest,
-        SwitchAgentSessionRuntimeResponse, TransportKind, UserMessagePayload,
-    };
-    use vibex_db::UiSurfaceRepository;
+use async_trait::async_trait;
+use vibex_core::{
+    AcpAdapterId, AgentSessionRuntimeSelectionState, BindingState, NativeStateHomeId, ProviderKind,
+    ProviderProfileId, RuntimeBinding, RuntimeBindingId, SessionRuntimeConfigState,
+    SessionRuntimeSelectionStatus, SetDesiredAgentSessionRuntimeRequest,
+    SwitchAgentSessionRuntimeResponse, TransportKind, UserMessagePayload,
+};
 
-    struct StaticSelection {
-        selection: SessionRuntimeSelection,
-        binding_id: RuntimeBindingId,
+struct StaticSelection {
+    db_path: std::path::PathBuf,
+}
+
+#[async_trait]
+impl vibex_agent::MessageRuntimeSelection for StaticSelection {
+    fn get_selection_state(
+        &self,
+        session_id: &VibexSessionId,
+    ) -> VibexResult<AgentSessionRuntimeSelectionState> {
+        let state = AgentSessionRuntimeRepository::get_runtime_state(
+            &open_database(&self.db_path)?,
+            session_id,
+        )?
+        .unwrap();
+        Ok(AgentSessionRuntimeSelectionState {
+            desired: state.desired_runtime_selection.unwrap(),
+            effective: state.effective_runtime_selection.unwrap(),
+            status: SessionRuntimeSelectionStatus::Ready,
+            session_revision: 0,
+            selection_revision: 0,
+            current_binding_id: state.current_binding_id,
+            activation_generation: 0,
+            pending_switch_id: None,
+            actionable_error: None,
+        })
     }
 
-    #[async_trait]
-    impl vibex_agent::MessageRuntimeSelection for StaticSelection {
-        fn get_selection_state(
-            &self,
-            _session_id: &VibexSessionId,
-        ) -> VibexResult<AgentSessionRuntimeSelectionState> {
-            Ok(AgentSessionRuntimeSelectionState {
-                desired: self.selection.clone(),
-                effective: self.selection.clone(),
-                status: SessionRuntimeSelectionStatus::Ready,
-                session_revision: 0,
-                selection_revision: 0,
-                current_binding_id: Some(self.binding_id.clone()),
-                activation_generation: 0,
-                pending_switch_id: None,
-                actionable_error: None,
-            })
-        }
-
-        async fn resolve_desired_runtime(
-            &self,
-            _session_id: &VibexSessionId,
-            desired: &SessionRuntimeSelection,
-        ) -> VibexResult<SessionRuntimeSelection> {
-            Ok(desired.clone())
-        }
-
-        async fn set_desired_runtime(
-            &self,
-            _request: SetDesiredAgentSessionRuntimeRequest,
-        ) -> VibexResult<AgentSessionRuntimeSelectionState> {
-            unreachable!("runtime already ready")
-        }
-
-        async fn force_fresh_runtime(
-            &self,
-            _session_id: &VibexSessionId,
-            _idempotency_key: String,
-            _target: SessionRuntimeSelection,
-        ) -> VibexResult<SwitchAgentSessionRuntimeResponse> {
-            unreachable!("runtime already ready")
-        }
-
-        async fn initialize_session_runtime(
-            &self,
-            _session_id: &VibexSessionId,
-            _desired: SessionRuntimeSelection,
-        ) -> VibexResult<()> {
-            Ok(())
-        }
+    async fn resolve_desired_runtime(
+        &self,
+        _session_id: &VibexSessionId,
+        desired: &SessionRuntimeSelection,
+    ) -> VibexResult<SessionRuntimeSelection> {
+        Ok(desired.clone())
     }
 
-    struct CapturingDispatcher {
-        db_path: std::path::PathBuf,
-        dispatched: Arc<Mutex<Vec<SendAgentMessageRequest>>>,
-        notify: Arc<tokio::sync::Notify>,
+    async fn set_desired_runtime(
+        &self,
+        _request: SetDesiredAgentSessionRuntimeRequest,
+    ) -> VibexResult<AgentSessionRuntimeSelectionState> {
+        unreachable!("runtime already ready")
     }
 
-    #[async_trait]
-    impl vibex_agent::MessageDispatchExecutor for CapturingDispatcher {
-        async fn dispatch_message(
-            &self,
-            _submission_id: MessageSubmissionId,
-            request: SendAgentMessageRequest,
-        ) -> VibexResult<Vec<TimelineItem>> {
-            let mut conn = open_database(&self.db_path)?;
-            let user = TimelineRepository::append(
-                &mut conn,
-                &request.session_id,
-                TimelineSource::User,
-                TimelinePayload::UserMessage(UserMessagePayload {
-                    text: request.text.clone(),
-                    attachments: request.attachments.clone(),
-                    mentions: request.mentions.clone(),
-                    delivery: request.delivery,
-                    provenance: request.provenance.clone(),
-                }),
-                request.correlation_id.as_ref(),
-                None,
-                TimelineRedactionState::None,
-            )?;
-            self.dispatched.lock().unwrap().push(request);
-            self.notify.notify_waiters();
-            Ok(vec![user])
-        }
+    async fn force_fresh_runtime(
+        &self,
+        _session_id: &VibexSessionId,
+        _idempotency_key: String,
+        _target: SessionRuntimeSelection,
+    ) -> VibexResult<SwitchAgentSessionRuntimeResponse> {
+        unreachable!("runtime already ready")
     }
 
-    let fixture = Fixture::new();
-    let session = fixture.session("Bot Confirmation Session");
-    let actor = fixture.actor(&session);
-    let db_path = fixture.directory.path().join("runtime.db");
+    async fn initialize_session_runtime(
+        &self,
+        _session_id: &VibexSessionId,
+        _desired: SessionRuntimeSelection,
+    ) -> VibexResult<()> {
+        Ok(())
+    }
+}
 
+struct CapturingDispatcher {
+    db_path: std::path::PathBuf,
+    dispatched: Arc<Mutex<Vec<SendAgentMessageRequest>>>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl vibex_agent::MessageDispatchExecutor for CapturingDispatcher {
+    async fn dispatch_message(
+        &self,
+        _submission_id: MessageSubmissionId,
+        request: SendAgentMessageRequest,
+    ) -> VibexResult<Vec<TimelineItem>> {
+        let mut conn = open_database(&self.db_path)?;
+        let user = TimelineRepository::append(
+            &mut conn,
+            &request.session_id,
+            TimelineSource::User,
+            TimelinePayload::UserMessage(UserMessagePayload {
+                text: request.text.clone(),
+                attachments: request.attachments.clone(),
+                mentions: request.mentions.clone(),
+                delivery: request.delivery,
+                provenance: request.provenance.clone(),
+            }),
+            request.correlation_id.as_ref(),
+            None,
+            TimelineRedactionState::None,
+        )?;
+        self.dispatched.lock().unwrap().push(request);
+        self.notify.notify_waiters();
+        Ok(vec![user])
+    }
+}
+
+fn ready_binding(
+    fixture: &Fixture,
+    session: &AgentSession,
+) -> (SessionRuntimeSelection, RuntimeBinding) {
     let provider_profile_id =
         ProviderProfileId::parse(ProviderKind::Acp.local_default_profile_id().to_string()).unwrap();
     let selection = SessionRuntimeSelection::provider(
@@ -2631,10 +2633,10 @@ async fn blocking_ui_surface_cancel_falls_back_and_live_waiter_does_not_duplicat
         transport_kind: TransportKind::Acp,
         auth_source: selection.auth_source.clone(),
         auth_source_revision: 1,
-        adapter_id: AcpAdapterId::parse("codex-acp").unwrap(),
+        adapter_id: AcpAdapterId::parse(format!("{}-acp", session.agent_id.as_str())).unwrap(),
         adapter_version: "1.0.0".to_string(),
-        adapter_compatibility_identity: "codex-acp@1".to_string(),
-        native_session_id: Some("native-ui-surface-test".to_string()),
+        adapter_compatibility_identity: format!("{}-acp@1", session.agent_id.as_str()),
+        native_session_id: Some(format!("fixture-{}", session.id.as_str())),
         native_state_home_id: NativeStateHomeId::new(),
         provider_resume_identity: None,
         process_spawn_fingerprint: "ui-surface-integration-test".to_string(),
@@ -2658,6 +2660,16 @@ async fn blocking_ui_surface_cancel_falls_back_and_live_waiter_does_not_duplicat
         .unwrap();
     }
 
+    (selection, binding)
+}
+#[tokio::test]
+async fn blocking_ui_surface_cancel_falls_back_and_live_waiter_does_not_duplicate() {
+    let fixture = Fixture::new();
+    let session = fixture.session("Bot Confirmation Session");
+    let actor = fixture.actor(&session);
+    let db_path = fixture.directory.path().join("runtime.db");
+
+    ready_binding(&fixture, &session);
     let dispatched = Arc::new(Mutex::new(Vec::new()));
     let notify = Arc::new(tokio::sync::Notify::new());
     let dispatcher: Arc<dyn vibex_agent::MessageDispatchExecutor> = Arc::new(CapturingDispatcher {
@@ -2669,8 +2681,7 @@ async fn blocking_ui_surface_cancel_falls_back_and_live_waiter_does_not_duplicat
         vibex_agent::MessageSubmissionCoordinator::new(
             &db_path,
             Arc::new(StaticSelection {
-                selection,
-                binding_id: binding.binding_id,
+                db_path: db_path.clone(),
             }),
             Arc::downgrade(&dispatcher),
             vibex_agent::MessageSubmissionCoordinatorConfig {

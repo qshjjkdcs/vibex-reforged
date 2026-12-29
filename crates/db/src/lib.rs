@@ -181,6 +181,7 @@ pub(crate) mod tests_support {
         cleanup_db_files(path.as_ref());
     }
 }
+pub mod agent_threads;
 mod vibex_use;
 pub use vibex_use::*;
 mod agent_auth_context;

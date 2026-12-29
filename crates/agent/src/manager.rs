@@ -6247,6 +6247,7 @@ impl AgentManager {
             )
             .await;
         if let ProviderTurnAttemptOutcome::Failure(ref failure) = attempt
+            && !vibex_db::agent_threads::advisory(&request.provenance)
             && self.should_retry_antigravity_executor_init_failure(
                 &session,
                 failure,

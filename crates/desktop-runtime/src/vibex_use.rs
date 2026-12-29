@@ -65,6 +65,7 @@ use vibex_remote::RemoteSidebarOrganizationSource;
 use crate::catalog::RuntimeOptionCatalogService;
 use crate::sidebar_organization::SessionGroupPresentationBridge;
 
+pub mod agent_threads;
 mod budget;
 mod forge;
 mod operations;
@@ -128,6 +129,7 @@ pub struct VibexUseService {
     activation_revision: AtomicU64,
     /// Wakes a bounded `vibex_wait` when any task fact changes.
     progress: Arc<Notify>,
+    thread_updates: tokio::sync::watch::Sender<u64>,
     operation_gates: std::sync::Mutex<
         std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>,
     >,
@@ -157,6 +159,7 @@ impl VibexUseService {
             home_dir: std::sync::OnceLock::new(),
             authority: authority.into(),
             progress: manager.execution_progress(),
+            thread_updates: tokio::sync::watch::channel(0).0,
             manager,
             runtime_catalog,
             presentation,
@@ -6915,6 +6918,9 @@ impl VibexUseToolHost for VibexUseService {
         if let Some(rt) = self.plugin_tools.get() {
             defs.extend(rt.list_exposed_tools());
         }
+        if !read_only_run && self.thread_participant(actor) {
+            defs.extend(agent_threads::definitions());
+        }
         defs
     }
 
@@ -6926,6 +6932,9 @@ impl VibexUseToolHost for VibexUseService {
     ) -> VibexUseDynamicToolFuture<'a> {
         Box::pin(async move {
             self.authorize_actor(&actor)?;
+            if agent_threads::TOOLS.contains(&name) {
+                return self.thread_tool(&actor, name, arguments).map(Some);
+            }
             if vibex_config_switch::is_plugin_authoring_tool(name) {
                 let value = self
                     .call_plugin_authoring_tool(&actor, name, arguments)

@@ -1124,7 +1124,7 @@ impl Drop for RuntimeLeaseGuard {
     }
 }
 
-fn attachment_target(attachment: &RuntimeAttachmentSnapshot) -> RuntimeLeaseTarget {
+pub(crate) fn attachment_target(attachment: &RuntimeAttachmentSnapshot) -> RuntimeLeaseTarget {
     RuntimeLeaseTarget::Attachment {
         binding_id: attachment.binding_id.clone(),
         activation_generation: attachment.activation_generation,

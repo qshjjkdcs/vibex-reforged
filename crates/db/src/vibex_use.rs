@@ -260,6 +260,14 @@ pub fn authorize_vibex_use_submission(
     request: &vibex_core::SendAgentMessageRequest,
     dispatch: bool,
 ) -> VibexResult<()> {
+    if let MessageProvenance::SystemContinuation {
+        policy_id,
+        trigger_event_id,
+    } = &request.provenance
+        && policy_id == crate::agent_threads::POLICY
+    {
+        return crate::agent_threads::authorize(conn, request, trigger_event_id, dispatch);
+    }
     let MessageProvenance::DelegatedInput {
         actor_session_ref,
         task_ref,

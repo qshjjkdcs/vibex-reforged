@@ -60,6 +60,11 @@ mod timeline_display_settings;
 pub mod ui_sandbox;
 mod usage;
 mod vibex_use;
+pub use vibex_use::agent_threads::ThreadAction;
+/// Read-only view data used by the native thread panel.
+pub mod thread_view {
+    pub use vibex_db::agent_threads::{Delivery, Ledger, Limits, Status, Thread};
+}
 pub mod webhook_http;
 mod workbench;
 mod worktree;
@@ -7369,6 +7374,9 @@ impl DesktopRuntime {
                     "runtime selection background reconciliation failed"
                 );
                 return;
+            }
+            if let Err(error) = vibex_use.recover_threads(){
+                tracing::warn!(target:"vibex_desktop",error_code=%error.code,"Agent Threads reconciliation failed");
             }
             if let Err(error) = startup_stage("message_submission_reconcile", || {
                 message_submission.reconcile_on_startup()
