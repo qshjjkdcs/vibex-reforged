@@ -233,6 +233,7 @@ fn busy_stopped_or_unattached_targets_do_not_receive_turns() {
         let db = s.open().unwrap();
         SessionRepository::update_state(&db, &p.b.id, state).unwrap();
         assert!(s.thread_action(Deliver(key.clone())).is_err());
+        assert_eq!(p.book().threads[0].messages[0].state, Delivery::Review);
         assert!(
             MessageSubmissionRepository::get_by_key(&db, &p.b.id, &key)
                 .unwrap()

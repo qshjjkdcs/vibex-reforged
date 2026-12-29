@@ -76,7 +76,7 @@ fn invalid() -> VibexError {
 fn busy() -> VibexError {
     VibexError::conflict(
         "thread_busy",
-        "Target busy or offline. Wait for an idle, attached ACP session and review again.",
+        "Target busy or unavailable. Reconnect the ACP session, wait for it to be idle and review again.",
     )
 }
 fn limit() -> VibexError {
@@ -650,6 +650,11 @@ impl VibexUseService {
         self.manager
             .runtime_lifecycle()
             .and_then(|l| l.snapshot(&p.session).ok())
+            // After reconnect the process can report Ready before its current
+            // binding is usable. Match the queue's gate before consuming review.
+            .filter(|s| {
+                s.materialization_status == vibex_core::RuntimeMaterializationStatus::Available
+            })
             .and_then(|s| s.attachment)
             .is_some_and(|a| {
                 a.binding_id.as_str() == p.binding
