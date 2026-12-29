@@ -1027,6 +1027,26 @@ fn wallpaper_image(state: &BackgroundImageUiState, path: &Path) -> gpui::Statefu
         .object_fit(object_fit(state.fit))
 }
 
+/// GPUI caches the bundled still by asset key. No animation id or frame timer.
+pub(crate) fn landscape_layer() -> AnyElement {
+    div()
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .child(
+            img("backgrounds/cryosphere.png")
+                .size_full()
+                .object_fit(ObjectFit::Cover),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .bg(theme::wallpaper_veil(true, 24)),
+        )
+        .into_any_element()
+}
+
 /// The image and its readability veil, painted over the window's opaque plate.
 ///
 /// This is the first child of the workbench, so it paints behind every surface.

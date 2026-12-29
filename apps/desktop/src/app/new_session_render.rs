@@ -1352,6 +1352,12 @@ impl VibexWorkbench {
         // opening the right rail or editor panel beside the New Session home
         // switches to compact controls instead of crowding the composer.
         let compact_runtime_controls = composer_runtime_controls_are_compact(column_width);
+        let polar = theme::cryosphere(is_dark);
+        let input_focused = self
+            .new_session_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
         let chart_3 = theme::semantic_color("chart-3", is_dark);
         let chart_4 = theme::semantic_color("chart-4", is_dark);
         let reasoning_efforts = projection
@@ -1468,7 +1474,11 @@ impl VibexWorkbench {
                 || self.runtime_switch_pending.is_some()
                 || self.agent_catalog_retry_pending);
         let creation_pending = self.pending_new_session.is_some();
-        let card_color = theme::semantic_color("card", is_dark);
+        let card_color = if theme::show_landscape(&self.ui_state.appearance, is_dark) {
+            theme::semantic_color("composer-surface", is_dark).alpha(0.94)
+        } else {
+            theme::semantic_color("card", is_dark)
+        };
         let muted_color = theme::semantic_color("muted", is_dark);
         let muted_foreground = theme::semantic_color("muted-foreground", is_dark);
         let popover_color = theme::semantic_color("popover", is_dark);
@@ -1551,7 +1561,11 @@ impl VibexWorkbench {
                             .ghost()
                             .h(px(36.0))
                             .px_3()
-                            .rounded(px(18.0))
+                            .rounded(if polar {
+                                cx.theme().radius_lg
+                            } else {
+                                px(18.0)
+                            })
                             .child(icon)
                             .child(agent_label.clone())
                             .when(downloading, |this| {
@@ -1570,6 +1584,11 @@ impl VibexWorkbench {
                                 this.border_1()
                                     .border_color(cx.theme().border.opacity(0.60))
                                     .bg(cx.theme().background)
+                                    .when(polar, |this| {
+                                        this.bg(cx.theme().accent)
+                                            .text_color(cx.theme().primary)
+                                            .border_color(cx.theme().primary.opacity(0.4))
+                                    })
                                     .shadow_xs()
                             })
                             .disabled(self.agent_action_pending)
@@ -2231,7 +2250,9 @@ impl VibexWorkbench {
             && self.new_session_draft_has_content(cx)
             && !self.agent_action_pending
             && !creation_pending;
-        let new_session_slogan = new_session_slogan_line(self, cx);
+        let new_session_slogan = (!polar).then(|| new_session_slogan_line(self, cx));
+        let activity = (polar && !self.new_session_expanded && !plugin_authoring_active)
+            .then(|| self.cryosphere_activity(column_width, cx));
         let new_session_rephrase_undo =
             self.render_new_session_rephrase_undo(!creation_pending, cx);
         let input_geometry_entity = cx.weak_entity();
@@ -2257,7 +2278,8 @@ impl VibexWorkbench {
                             .min_w_0()
                             .items_center()
                             .text_center()
-                            .child(
+                            .when(polar && !self.new_session_expanded, |this| this.child(self.cryosphere_heading(cx)))
+                            .when_some(new_session_slogan, |this, new_session_slogan| this.child(
                                 v_flex()
                                     .items_center()
                                     .text_center()
@@ -2279,7 +2301,7 @@ impl VibexWorkbench {
                                             .text_color(cx.theme().muted_foreground)
                                             .child(strings.new_session_description),
                                     ),
-                            )
+                            ))
                     )
                     .child(
                         v_flex()
@@ -2300,10 +2322,10 @@ impl VibexWorkbench {
                                     .min_w_0()
                                     .items_center()
                                     .gap_1()
-                                    .rounded(px(28.0))
+                                    .rounded(if polar { px(14.0) } else { px(28.0) })
                                     .border_1()
                                     .border_color(cx.theme().border.opacity(0.60))
-                                    .bg(muted_color.opacity(0.70))
+                                    .bg(if polar { card_color } else { muted_color.opacity(0.70) })
                                     .p(px(6.0))
                                     .child(
                                         h_flex()
@@ -2351,7 +2373,7 @@ impl VibexWorkbench {
                                             // page's, not the mode's, so switching
                                             // modes changes what the box *is* without
                                             // making the layout jump.
-                                            .rounded(px(20.0))
+                                            .rounded(if polar { px(14.0) } else { px(20.0) })
                                             // One appearance for both modes. The mode
                                             // is announced by the prompt mark inside the
                                             // box, not by repainting it: a box that
@@ -2364,7 +2386,7 @@ impl VibexWorkbench {
                                             } else {
                                                 crate::plugin_theme_visuals::composer_border_override(
                                                     cx.theme().is_dark(),
-                                                    false,
+                                                    polar && input_focused,
                                                     cx.theme().border.opacity(0.72),
                                                 )
                                             })
@@ -2395,7 +2417,7 @@ impl VibexWorkbench {
                                                 } else if let Some(glow) =
                                                     crate::plugin_theme_visuals::composer_glow_shadows(
                                                         cx.theme().is_dark(),
-                                                        false,
+                                                        polar && input_focused,
                                                     )
                                                 {
                                                     this.shadow(glow)
@@ -2862,7 +2884,8 @@ impl VibexWorkbench {
                                     ),
                             ),
                     )
-                    .child(workspace_controls),
+                    .child(workspace_controls)
+                    .children(activity),
             )
             .into_any_element();
         crate::arena::home_surface(

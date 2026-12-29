@@ -399,6 +399,8 @@ impl VibexWorkbench {
         } else {
             strings.sidebar_new_session
         };
+        let polar = theme::cryosphere(cx.theme().is_dark());
+        let home_selected = polar && self.new_session_open && !bot_mode;
         let nav_owner = cx.entity_id();
         let nav_variant = sidebar_nav_ghost_variant(cx);
         let nav_hover_wash = theme::hover_wash(cx.theme().is_dark());
@@ -467,6 +469,7 @@ impl VibexWorkbench {
                         .h(px(32.0))
                         .justify_start()
                         .rounded(gpui_component::button::ButtonRounded::Size(px(8.0)))
+                        .selected(home_selected)
                         .icon(Icon::new(IconName::Plus).mr_2())
                         .label(top_action_label)
                         .child(div().flex_1())
@@ -485,7 +488,7 @@ impl VibexWorkbench {
                     (
                         "sidebar-top-nav-item-new-session",
                         "sidebar-new-session",
-                        false,
+                        home_selected,
                         label,
                         drag,
                         btn,
@@ -696,7 +699,19 @@ impl VibexWorkbench {
                                 .map(|line| if after { line.bottom_0() } else { line.top_0() }),
                         )
                     })
-                    .child(button_el),
+                    .child(button_el)
+                    .when(polar && selected, |row| {
+                        row.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_2()
+                                .bottom_2()
+                                .w(px(2.0))
+                                .rounded_full()
+                                .bg(cx.theme().primary),
+                        )
+                    }),
             );
         }
 
@@ -4769,6 +4784,13 @@ impl VibexWorkbench {
                 }
             }))
             .child(tab_strip)
+            .when(theme::cryosphere(cx.theme().is_dark()), |pane| {
+                pane.children(
+                    active_session_id
+                        .as_deref()
+                        .and_then(|id| self.cryosphere_pane_context(id, focused, cx)),
+                )
+            })
             .child(content);
         let suppress_split_overlay = at_pane_limit
             && matches!(

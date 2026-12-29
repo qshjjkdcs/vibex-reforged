@@ -505,6 +505,9 @@ fn render_single_decoration(deco: ResolvedThemeDecoration) -> AnyElement {
 /// Optional composer border accent color when the active plugin theme defines
 /// `effects.composerBorder`.
 pub fn composer_border_override(is_dark: bool, focused: bool, base_border: Hsla) -> Hsla {
+    if crate::theme::cryosphere(is_dark) {
+        return crate::theme::semantic_color("ring", true).alpha(if focused { 0.95 } else { 0.54 });
+    }
     let Some(effect) = with_active_visuals(is_dark, |vis| vis.composer_border.clone()).flatten()
     else {
         return base_border;
@@ -524,6 +527,19 @@ pub fn composer_border_override(is_dark: bool, focused: bool, base_border: Hsla)
 /// Returns layered festive glow `BoxShadow`s for the composer surface when the
 /// active plugin theme defines `effects.composerBorder`.
 pub fn composer_glow_shadows(is_dark: bool, focused: bool) -> Option<Vec<BoxShadow>> {
+    if crate::theme::cryosphere(is_dark) {
+        let ice = crate::theme::semantic_color("ring", true);
+        return Some(vec![
+            BoxShadow::new(
+                px(0.0),
+                px(0.0),
+                ice.alpha(if focused { 0.17 } else { 0.08 }),
+            )
+            .blur_radius(px(18.0)),
+            BoxShadow::new(px(0.0), px(6.0), crate::theme::page_plate(true).alpha(0.48))
+                .blur_radius(px(12.0)),
+        ]);
+    }
     let effect = with_active_visuals(is_dark, |vis| vis.composer_border.clone()).flatten()?;
     let primary = effect.colors.first().copied()?;
     let secondary = effect.colors.get(1).copied().unwrap_or(primary);

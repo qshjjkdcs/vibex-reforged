@@ -1342,6 +1342,8 @@ pub enum SettingsCommand {
     SetWindowScalePercent(u16),
     SetReducedMotion(bool),
     SetShowHomeArena(bool),
+    SetReducedTransparency(bool),
+    SetCryosphereLandscape(bool),
     SetPauseInactiveAnimation(bool),
     SetHighContrast(bool),
     SetInterfaceFontFamily(Option<String>),

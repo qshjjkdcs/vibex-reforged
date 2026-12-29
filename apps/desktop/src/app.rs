@@ -397,6 +397,7 @@ mod pane_and_workbench_types;
 pub(in crate::app) use pane_and_workbench_types::*;
 mod composer_actions;
 mod composer_render;
+mod cryosphere;
 mod delegation_and_stall;
 mod helpers_layout_composer;
 mod new_session_actions;

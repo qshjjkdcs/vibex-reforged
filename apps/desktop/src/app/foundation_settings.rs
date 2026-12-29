@@ -5173,6 +5173,20 @@ impl FoundationSettings {
             SettingsCommand::SetReducedMotion(enabled) => {
                 self.set_reduced_motion(enabled, cx);
             }
+            SettingsCommand::SetReducedTransparency(enabled) => {
+                let _ = self.workbench.update(cx, |wb, cx| {
+                    wb.ui_state.appearance.reduced_transparency = enabled;
+                    wb.apply_background_image_change(window, cx);
+                });
+                cx.notify();
+            }
+            SettingsCommand::SetCryosphereLandscape(enabled) => {
+                let _ = self.workbench.update(cx, |wb, cx| {
+                    wb.ui_state.appearance.hide_cryosphere_landscape = !enabled;
+                    wb.apply_background_image_change(window, cx);
+                });
+                cx.notify();
+            }
             SettingsCommand::SetShowHomeArena(enabled) => {
                 self.set_show_home_arena(enabled, cx);
             }
@@ -7038,6 +7052,10 @@ impl Render for VibexWorkbench {
                     original_path
                 };
                 appearance_background::wallpaper_layer(&wp_state, &render_path, is_dark)
+            })
+            .or_else(|| {
+                (!opaque_cover_active && theme::show_landscape(&self.ui_state.appearance, is_dark))
+                    .then(appearance_background::landscape_layer)
             });
         let ambient_effect_layer = (!opaque_cover_active)
             .then(|| {

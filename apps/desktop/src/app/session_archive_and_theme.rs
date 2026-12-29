@@ -6609,7 +6609,7 @@ impl VibexWorkbench {
         self.ui_state.appearance.terminal_ligatures = enabled;
         apply_terminal_visuals(
             self.ui_state.appearance.terminal_ligatures,
-            self.ui_state.appearance.terminal_opacity_percent,
+            theme::terminal_panel_opacity(&self.ui_state.appearance),
             cx,
         );
         self.queue_ui_state();
@@ -6628,7 +6628,7 @@ impl VibexWorkbench {
         self.ui_state.appearance.terminal_opacity_percent = clamped;
         apply_terminal_visuals(
             self.ui_state.appearance.terminal_ligatures,
-            self.ui_state.appearance.terminal_opacity_percent,
+            theme::terminal_panel_opacity(&self.ui_state.appearance),
             cx,
         );
         self.queue_ui_state();
@@ -9208,6 +9208,9 @@ impl VibexWorkbench {
         std::path::PathBuf,
         vibex_desktop_model::BackgroundImageUiState,
     )> {
+        if self.ui_state.appearance.reduced_transparency {
+            return None;
+        }
         if let Some(user_path) = appearance_background::resolve(
             self.config.as_ref().map(|config| config.home_dir.as_path()),
             &self.ui_state.appearance.background_image,
@@ -9220,7 +9223,9 @@ impl VibexWorkbench {
     /// Returns `true` when either a personal background image or the active
     /// theme pack provides a wallpaper for the current light/dark appearance.
     pub(crate) fn has_effective_wallpaper(&self, cx: &App) -> bool {
-        self.effective_wallpaper(cx.theme().is_dark()).is_some()
+        let dark = cx.theme().is_dark();
+        theme::show_landscape(&self.ui_state.appearance, dark)
+            || self.effective_wallpaper(dark).is_some()
     }
 
     /// Synchronizes the OS window backdrop (`Blurred` vs opaque/transparent)
@@ -9563,7 +9568,10 @@ impl VibexWorkbench {
         cx: &mut Context<Self>,
     ) {
         self.ui_state.appearance.pause_inactive_animation = enabled;
-        motion::set_pause_inactive_animation(enabled, cx);
+        motion::set_pause_inactive_animation(
+            enabled || theme::cryosphere(cx.theme().is_dark()),
+            cx,
+        );
         self.queue_ui_state();
         cx.notify();
     }
@@ -9575,10 +9583,7 @@ impl VibexWorkbench {
         cx: &mut Context<Self>,
     ) {
         self.ui_state.appearance.high_contrast = enabled;
-        let backdrop = self.backdrop();
-        theme::apply_appearance(&self.ui_state.appearance, backdrop, Some(window), cx);
-        self.queue_ui_state();
-        cx.notify();
+        self.apply_background_image_change(window, cx);
     }
 
     pub(in crate::app) fn set_sidebar_hierarchy_mode(

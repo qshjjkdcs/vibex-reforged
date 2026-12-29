@@ -515,6 +515,12 @@ pub struct AppearanceUiState {
     pub interface_font: FontSetting,
     pub code_font: FontSetting,
     pub reduced_motion: bool,
+    /// Suppress wallpapers and native vibrancy without losing the chosen image.
+    #[serde(default)]
+    pub reduced_transparency: bool,
+    /// The built-in landscape is opt-out, independent of a personal wallpaper.
+    #[serde(default)]
+    pub hide_cryosphere_landscape: bool,
     /// Show the optional, locally rendered boss arena on the new-session home.
     #[serde(default = "default_show_home_arena")]
     pub show_home_arena: bool,
@@ -902,6 +908,8 @@ impl Default for AppearanceUiState {
             interface_font: FontSetting::interface_default(),
             code_font: FontSetting::code_default(),
             reduced_motion: false,
+            reduced_transparency: false,
+            hide_cryosphere_landscape: false,
             show_home_arena: default_show_home_arena(),
             pause_inactive_animation: false,
             high_contrast: false,
@@ -6788,6 +6796,22 @@ mod tests {
                 "{rejected} must not resolve to a stored background image"
             );
         }
+    }
+
+    #[test]
+    fn cryosphere_preferences_round_trip_and_default_for_older_profiles() {
+        let mut value = serde_json::to_value(DesktopUiStateV1::default()).unwrap();
+        let old = value["appearance"].as_object_mut().unwrap();
+        old.remove("hideCryosphereLandscape");
+        old.remove("reducedTransparency");
+        let mut state = decode_and_migrate(&serde_json::to_vec(&value).unwrap()).unwrap();
+        assert!(!state.appearance.hide_cryosphere_landscape);
+        assert!(!state.appearance.reduced_transparency);
+        state.appearance.theme_selection.select_dark("cryosphere");
+        state.appearance.hide_cryosphere_landscape = true;
+        state.appearance.reduced_transparency = true;
+        let saved = decode_and_migrate(&serde_json::to_vec(&state).unwrap()).unwrap();
+        assert_eq!(saved.appearance, state.appearance);
     }
 
     #[test]

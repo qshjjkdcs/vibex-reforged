@@ -2255,7 +2255,8 @@ impl VibexWorkbench {
         let panel = if animation_state.render_child && !floating_active {
             let is_dark = cx.theme().is_dark();
             let effective_wp = self.effective_wallpaper(is_dark);
-            let has_wallpaper = effective_wp.is_some();
+            let has_wallpaper =
+                effective_wp.is_some() || theme::show_landscape(&self.ui_state.appearance, is_dark);
             let sidebar_bg =
                 theme::inline_sidebar_surface(&self.ui_state.appearance, has_wallpaper, is_dark);
             let window_radii = gpui_component::window_corner_radii(window, cx);

@@ -1621,6 +1621,50 @@ pub fn render_appearance_page(
     if let Some(row) = frosted_opacity_row {
         display_rows.push(row);
     }
+    let solid = app.reduced_transparency;
+    let solid_bridge = bridge.clone();
+    let solid_title = locale.tr("Reduced transparency", "降低透明度", "降低透明度");
+    display_rows.push(setting_row(
+        solid_title,
+        Some(
+            locale
+                .tr(
+                    "Use solid panels and hide background images.",
+                    "使用不透明面板并隐藏背景图。",
+                    "使用不透明面板並隱藏背景圖。",
+                )
+                .to_string(),
+        ),
+        toggle_switch(solid, false, theme, move || {
+            solid_bridge.send(SettingsCommand::SetReducedTransparency(!solid));
+        }),
+        stacked,
+        is_highlighted(signals, solid_title),
+        theme,
+    ));
+    if snap.active_dark_theme_id == "cryosphere" {
+        let landscape = !app.hide_cryosphere_landscape;
+        let landscape_bridge = bridge.clone();
+        let title = locale.tr("Cryosphere landscape", "冰原山景", "冰原山景");
+        display_rows.push(setting_row(
+            title,
+            Some(
+                locale
+                    .tr(
+                        "Show the mountains in dark mode when no custom image is selected.",
+                        "深色模式下未设置自定义背景时显示山景。",
+                        "深色模式下未設定自訂背景時顯示山景。",
+                    )
+                    .to_string(),
+            ),
+            toggle_switch(landscape, solid || app.high_contrast, theme, move || {
+                landscape_bridge.send(SettingsCommand::SetCryosphereLandscape(!landscape));
+            }),
+            stacked,
+            is_highlighted(signals, title),
+            theme,
+        ));
+    }
     display_rows.extend([reduced_row, arena_row, pause_row, hc_row]);
 
     let display_card = settings_card(

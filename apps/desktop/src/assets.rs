@@ -142,6 +142,10 @@ pub fn window_icon() -> Result<Arc<image::RgbaImage>, String> {
 
 static VIBEX_ASSETS: &[(&str, &[u8])] = &[
     (
+        "backgrounds/cryosphere.png",
+        include_bytes!("../assets/cryosphere.png"),
+    ),
+    (
         "icons/vibex/settings.svg",
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),

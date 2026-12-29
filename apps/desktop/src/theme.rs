@@ -185,6 +185,23 @@ pub fn active_theme(mode: GpuiThemeMode) -> Arc<ThemeDefinition> {
     vibex_ui::theme_at(index).unwrap_or_else(|| default_theme(mode))
 }
 
+/// User-defined palettes may shadow a built-in id. Only the original owns
+/// the scenic treatment and the workstation layout.
+pub(crate) fn cryosphere(dark: bool) -> bool {
+    dark && active_theme(GpuiThemeMode::Dark).id.as_ref() == "cryosphere"
+        && matches!(
+            vibex_ui::theme_origin("cryosphere"),
+            Some(vibex_ui::ThemeOrigin::BuiltIn)
+        )
+}
+
+pub(crate) fn show_landscape(appearance: &AppearanceUiState, dark: bool) -> bool {
+    !appearance.reduced_transparency
+        && !appearance.high_contrast
+        && !appearance.hide_cryosphere_landscape
+        && cryosphere(dark)
+}
+
 /// The catalog position a selection resolves to for `mode`, or [`UNSET`].
 ///
 /// Pure, so the mapping is testable without mutating the process-wide slots
@@ -1101,6 +1118,9 @@ pub fn hover_wash(is_dark: bool) -> Hsla {
 
 /// Active/pressed and selected wash.
 pub fn active_wash(is_dark: bool) -> Hsla {
+    if cryosphere(is_dark) {
+        return semantic_color("primary", true).alpha(0.16);
+    }
     state_wash(
         is_dark,
         if is_dark {
@@ -1306,15 +1326,21 @@ fn apply_appearance_inner(
     // goes with it, because whether a container lets an image through is part
     // of the color it resolves to.
     set_active_selection(&appearance.theme_selection);
-    let effective_backdrop = if backdrop.is_wallpaper()
-        || crate::plugin_theme_visuals::active_wallpaper(Theme::global(cx).is_dark()).is_some()
+    let dark = Theme::global(cx).is_dark();
+    let effective_backdrop = if appearance.reduced_transparency {
+        Backdrop::Theme
+    } else if backdrop.is_wallpaper()
+        || show_landscape(appearance, dark)
+        || crate::plugin_theme_visuals::active_wallpaper(dark).is_some()
     {
         Backdrop::Wallpaper
     } else {
         backdrop
     };
     set_wallpaper_backdrop(effective_backdrop);
-    set_sidebar_frosted_glass_active(appearance.sidebar_frosted_glass);
+    set_sidebar_frosted_glass_active(
+        appearance.sidebar_frosted_glass && !appearance.reduced_transparency,
+    );
     // Keep gpui's global animation flag in step with the user preference: the
     // vendored gpui snaps every `with_animation` element (modal slides, menu
     // fades, entrance lifts) to its end state and schedules no frames while it
@@ -1323,7 +1349,7 @@ fn apply_appearance_inner(
     // helper, but only when the user asked for that pause, so a background
     // window keeps animating by default.
     set_user_reduced_motion(appearance.reduced_motion, cx);
-    set_pause_inactive_animation(appearance.pause_inactive_animation, cx);
+    set_pause_inactive_animation(appearance.pause_inactive_animation || cryosphere(dark), cx);
     ACTIVE_WINDOW_SCALE_PERCENT.store(
         appearance.window_scale_percent.clamp(75, 200),
         Ordering::Relaxed,
@@ -1474,7 +1500,7 @@ fn apply_appearance_inner(
     apply_code_font_weight(appearance.code_font.weight, cx);
     apply_terminal_visuals(
         appearance.terminal_ligatures,
-        appearance.terminal_opacity_percent,
+        terminal_panel_opacity(appearance),
         cx,
     );
 }
@@ -1500,7 +1526,7 @@ fn restore_window_plate(cx: &mut App) {
 /// backdrop (including a blurred frosted pass behind the sidebar), so the OS
 /// window stays opaque to what sits behind Vibex.
 pub fn sidebar_window_blur_active(appearance: &AppearanceUiState, has_wallpaper: bool) -> bool {
-    appearance.sidebar_frosted_glass && !has_wallpaper
+    !appearance.reduced_transparency && appearance.sidebar_frosted_glass && !has_wallpaper
 }
 
 /// Platform window background appearance for the main workbench window.
@@ -1533,7 +1559,9 @@ pub fn apply_workbench_window_backdrop(
     has_wallpaper: bool,
     window: &mut Window,
 ) {
-    set_sidebar_frosted_glass_active(appearance.sidebar_frosted_glass);
+    set_sidebar_frosted_glass_active(
+        appearance.sidebar_frosted_glass && !appearance.reduced_transparency,
+    );
     window.set_background_appearance(workbench_window_background(appearance, has_wallpaper));
 }
 
@@ -1595,6 +1623,9 @@ pub fn sidebar_frosted_section_surface(is_dark: bool, is_focal: bool, hovered: b
 /// Translucent glass highlight for selected and move-selected session rows
 /// over the frosted sidebar.
 pub fn sidebar_frosted_selection_surface(is_dark: bool, move_selected: bool) -> Hsla {
+    if cryosphere(is_dark) {
+        return semantic_color("primary", true).alpha(if move_selected { 0.24 } else { 0.16 });
+    }
     let alpha = match (is_dark, move_selected) {
         (true, false) => 0.12,
         (true, true) => 0.18,
@@ -1615,7 +1646,7 @@ pub fn inline_sidebar_surface(
     has_wallpaper: bool,
     is_dark: bool,
 ) -> Hsla {
-    if !appearance.sidebar_frosted_glass {
+    if appearance.reduced_transparency || !appearance.sidebar_frosted_glass {
         return semantic_color("sidebar", is_dark);
     }
     let authored = semantic_color_for(&active_theme(model_mode(is_dark)), "sidebar");
@@ -1636,7 +1667,11 @@ pub fn inline_sidebar_surface(
     } else {
         base
     };
-    authored.alpha(alpha)
+    authored.alpha(if cryosphere(is_dark) {
+        alpha.max(0.82)
+    } else {
+        alpha
+    })
 }
 
 pub fn scaled_font_size(size: u16, window_scale_percent: u16) -> gpui::Pixels {
@@ -1675,6 +1710,15 @@ pub fn semantic_color_for(theme: &ThemeDefinition, name: &str) -> Hsla {
 /// Read a semantic token from the palette currently active for `dark`.
 pub fn semantic_token(name: &str, dark: bool) -> Option<ThemeColorToken> {
     catalog_token(&active_theme(model_mode(dark)), name).cloned()
+}
+
+/// Keep the chosen terminal opacity available when solid surfaces are switched off.
+pub(crate) fn terminal_panel_opacity(appearance: &AppearanceUiState) -> u16 {
+    if appearance.reduced_transparency {
+        100
+    } else {
+        appearance.terminal_opacity_percent
+    }
 }
 
 /// The authored page color at full opacity.
@@ -1748,6 +1792,42 @@ mod tests {
             WALLPAPER.store(self.wallpaper, Ordering::Relaxed);
             SIDEBAR_FROSTED_GLASS.store(self.frosted_sidebar, Ordering::Relaxed);
         }
+    }
+
+    #[gpui::test]
+    fn cryosphere_is_optional_and_respects_solid_surfaces(cx: &mut gpui::TestAppContext) {
+        let _guard = slot_guard();
+        let _slots = SlotRestore::capture();
+        let mut appearance = AppearanceUiState {
+            theme: ThemeMode::Dark,
+            ..Default::default()
+        };
+        cx.update(gpui_component::init);
+        appearance.theme_selection.select_dark("cryosphere");
+        cx.update(|cx| {
+            apply_appearance(&appearance, Backdrop::Theme, None, cx);
+            assert!(show_landscape(&appearance, true));
+            assert!(!show_landscape(&appearance, false));
+            assert!(wallpaper_backdrop());
+            assert_eq!(semantic_token("primary", true).unwrap().rgb, 0x8bc9f5);
+            assert_eq!(semantic_token("foreground", true).unwrap().rgb, 0xeaf6ff);
+            assert_eq!(semantic_token("background", true).unwrap().rgb, 0x090e16);
+            appearance.hide_cryosphere_landscape = true;
+            apply_appearance(&appearance, Backdrop::Theme, None, cx);
+            assert!(!wallpaper_backdrop());
+            assert!(cryosphere(true));
+            appearance.hide_cryosphere_landscape = false;
+            appearance.reduced_transparency = true;
+            apply_appearance(&appearance, Backdrop::Wallpaper, None, cx);
+            assert!(!wallpaper_backdrop());
+            assert!(!sidebar_window_blur_active(&appearance, false));
+            assert_eq!(inline_sidebar_surface(&appearance, false, true).a, 1.0);
+            appearance.reduced_transparency = false;
+            appearance.theme_selection.select_dark("vibex-dark");
+            apply_appearance(&appearance, Backdrop::Theme, None, cx);
+            assert!(!cryosphere(true));
+            assert!(!wallpaper_backdrop());
+        });
     }
 
     /// Puts the native-appearance tag back when a test moves it.
