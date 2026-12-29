@@ -1,3 +1,17 @@
+# Cryosphere
+
+An experimental desktop edition of [Vibex](https://github.com/vibex-ai/vibex) with a glacier-blue theme, a session dashboard and an opt-in inbox for agent handoffs.
+
+[Setup, controls and test results](docs/cryosphere/README.md) · [Original theme](docs/cryosphere/original.png) · [Review a message](docs/cryosphere/review.png) · [Activity log](docs/cryosphere/history.png)
+
+![Cryosphere showing two offline test sessions and a message awaiting review](docs/cryosphere/cryosphere.png)
+
+Build from this branch to try Cryosphere. Select **Settings → Appearance → Dark → Show all themes → Cryosphere**. Agent Threads starts disabled and requires approval for each delivery. Screenshots use local test agents.
+
+## Upstream Vibex
+
+The original project documentation follows. Upstream downloads contain the standard Vibex application. This research branch retains the AGPL-3.0-or-later licence and original project history.
+
 <h1 align="center">
   <a href="https://vibex-ai.dev/"><img src="logo-wordmark-white.svg" alt="Vibex" width="168" valign="middle" /></a>
 </h1>
