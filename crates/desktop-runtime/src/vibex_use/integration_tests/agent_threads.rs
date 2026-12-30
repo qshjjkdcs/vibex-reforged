@@ -77,6 +77,32 @@ impl Pair {
 }
 use crate::ThreadAction::Pair as Pairing;
 #[test]
+fn note_attribution_is_runtime_owned_and_compatible_with_legacy_notes() {
+    let p = Pair::new();
+    let actor = p.f.actor(&p.a);
+    assert!(
+        p.f.service
+            .thread_tool(
+                &actor,
+                SEND,
+                json!({
+                    "thread_id": p.id, "target": p.b.id, "message": "spoof", "sender_model": "other"
+                })
+            )
+            .is_err()
+    );
+    p.send(false, "Review the change").unwrap();
+    let book = p.book();
+    let note = &book.threads[0].messages[0];
+    assert_eq!(note.sender_model.as_deref(), Some("fixture-model"));
+    assert!(!book.threads[0].prompt(note).contains("fixture-model"));
+    let mut old = serde_json::to_value(note).unwrap();
+    old.as_object_mut().unwrap().remove("sender_model");
+    let old: vibex_db::agent_threads::Note = serde_json::from_value(old).unwrap();
+    assert!(old.sender_model.is_none());
+}
+
+#[test]
 fn flags_authority_scope_and_schema_fail_closed() {
     let p = Pair::new();
     let s = &p.f.service;

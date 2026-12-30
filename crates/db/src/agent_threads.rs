@@ -92,6 +92,9 @@ pub struct Peer {
 pub struct Note {
     pub id: String,
     pub sender: usize,
+    /// Owner-only snapshot. Never infer an old note's model from a live session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_model: Option<String>,
     pub run: u64,
     pub at: i64,
     pub body: String,

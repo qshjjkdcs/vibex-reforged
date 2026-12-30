@@ -360,9 +360,27 @@ impl VibexUseService {
             return Err(busy());
         }
         let reply = t.messages.last().is_some_and(|m| m.sender != p);
+        // Only the authenticated runtime supplies the model. Keep display metadata
+        // out of the advisory envelope, the agent-facing tools and the event log.
+        let selection = self.effective_selection(db, &a.session_id)?;
+        let binding_id = vibex_core::RuntimeBindingId::parse(t.peers[p].binding.clone())?;
+        let sender_model = vibex_db::RuntimeBindingRepository::get(db, &binding_id)?
+            .filter(|binding| binding.session_id == a.session_id)
+            .and_then(|binding| binding.session_runtime_config_state.effective_model)
+            .or_else(|| selection.model_id().map(str::to_owned))
+            .filter(|model| {
+                !model.is_empty()
+                    && model.len() <= 128
+                    && model
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || " ._-:/+()".contains(c))
+                    && !model.contains("://")
+                    && !model.starts_with("sk-")
+            });
         let mut m = Note {
             id: format!("{KEY_PREFIX}{}", AgentDelegationId::new()),
             sender: p,
+            sender_model,
             run: a.activation_revision,
             at: now,
             body: s.message,

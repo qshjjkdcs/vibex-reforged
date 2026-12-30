@@ -52,6 +52,9 @@ impl VibexWorkbench {
             }
         }
         let theme = cx.theme();
+        let conversations = self.conversation_window(cx);
+        let split = conversations.is_some() && width >= 560.;
+        let session_width = if split { (width - 8.) / 2. } else { width };
         let header = h_flex()
             .items_center()
             .gap_2()
@@ -69,7 +72,8 @@ impl VibexWorkbench {
                     .small()
                     .ghost()
                     .icon(IconName::Search)
-                    .label(locale::text("Search", "搜索", "搜尋"))
+                    .tooltip(locale::text("Search", "搜索", "搜尋"))
+                    .when(!split, |b| b.label(locale::text("Search", "搜索", "搜尋")))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.open_command_palette(window, cx)),
                     ),
@@ -79,7 +83,8 @@ impl VibexWorkbench {
                     .small()
                     .ghost()
                     .icon(sidebar_icon("icons/vibex/activity.svg"))
-                    .label(locale::text("Usage", "用量", "用量"))
+                    .tooltip(locale::text("Usage", "用量", "用量"))
+                    .when(!split, |b| b.label(locale::text("Usage", "用量", "用量")))
                     .on_click(cx.listener(|this, _, _, cx| this.open_usage(None, cx))),
             );
         let cards = self.thread_cards(width, cx);
@@ -103,16 +108,32 @@ impl VibexWorkbench {
             })
             .child(header)
             .children(recent.into_iter().map(|(_, session, state, unread)| {
-                self.cryosphere_session(session, state, unread, width, cx)
+                self.cryosphere_session(session, state, unread, session_width, cx)
             }))
             .into_any_element();
+        let windows = match conversations {
+            Some(feed) if split => h_flex()
+                .w_full()
+                .items_start()
+                .gap_2()
+                .child(div().min_w_0().flex_1().child(feed))
+                .child(div().min_w_0().flex_1().child(panel))
+                .into_any_element(),
+            Some(feed) => v_flex()
+                .w_full()
+                .gap_2()
+                .child(feed)
+                .child(panel)
+                .into_any_element(),
+            None => panel,
+        };
         v_flex()
             .mt_3()
             .gap_2()
             .w_full()
             .min_w_0()
             .children(cards)
-            .child(panel)
+            .child(windows)
             .into_any_element()
     }
 

@@ -13,6 +13,7 @@ pub(super) struct ThreadPanel {
     selected: Option<VibexSessionId>,
     busy: bool,
     audit: bool,
+    featured: Option<String>,
     page: usize,
 }
 fn stamp(ms: i64) -> String {
@@ -26,6 +27,31 @@ fn stamp(ms: i64) -> String {
 }
 fn label(t: &Thread) -> String {
     format!("{}  ↔  {}", t.peers[0].agent, t.peers[1].agent)
+}
+
+fn sender_identity(agent: &str, model: Option<&str>, cx: &App) -> AnyElement {
+    let icon = model
+        .and_then(|id| model_brand_icon(id, px(16.), Some(cx.theme().foreground)))
+        .unwrap_or_else(|| runtime_agent_icon(agent));
+    h_flex()
+        .items_center()
+        .min_w_0()
+        .gap_2()
+        .child(icon)
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .font_medium()
+                .text_color(cx.theme().foreground)
+                .child(
+                    model
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("{agent} · Model unavailable")),
+                ),
+        )
+        .into_any_element()
 }
 fn status(t: &Thread) -> &'static str {
     match t.status {
@@ -160,6 +186,137 @@ impl VibexWorkbench {
                 cx.notify();
             }))
             .into_any_element()
+    }
+    pub(super) fn conversation_window(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let book = &self.threads.ledger;
+        if !self.threads_available() || !book.enabled || book.projects.is_empty() {
+            return None;
+        }
+        // The ledger is bounded. Keep only three references while merging thread
+        // tails, without loading transcripts or querying providers on render.
+        let mut latest = Vec::with_capacity(4);
+        for thread in &book.threads {
+            if !book.projects.contains_key(&thread.project) {
+                continue;
+            }
+            for note in thread.messages.iter().rev().take(3) {
+                let pos = latest.partition_point(|&(at, _, _)| at >= note.at);
+                if pos < 3 {
+                    latest.insert(pos, (note.at, thread, note));
+                    latest.truncate(3);
+                }
+            }
+        }
+        let theme = cx.theme();
+        let mut panel = surface(cx).p_2().gap_1().child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .font_medium()
+                        .child(locale::text(
+                            "Agent conversations",
+                            "智能体对话",
+                            "代理程式對話",
+                        )),
+                )
+                .child(
+                    Button::new("thread-all")
+                        .small()
+                        .ghost()
+                        .label(locale::text("View all", "查看全部", "查看全部"))
+                        .icon(IconName::ChevronRight)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.threads.open = true;
+                            this.threads.audit = false;
+                            this.threads.featured = None;
+                            this.threads.error = None;
+                            cx.notify()
+                        })),
+                ),
+        );
+        if latest.is_empty() {
+            panel = panel.child(
+                div()
+                    .p_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(locale::text("No messages yet", "暂无消息", "尚無訊息")),
+            );
+        }
+        for (_, thread, note) in latest {
+            let sender = &thread.peers[note.sender];
+            let target = &thread.peers[1 - note.sender];
+            let model = note.sender_model.as_deref();
+            let thread_id = thread.id.clone();
+            let detail = format!(
+                "{} · {} ({}) → {} ({}) · {} · {:?} · {}",
+                model.unwrap_or("Model unavailable"),
+                sender.agent,
+                sender.session.as_str(),
+                target.agent,
+                target.session.as_str(),
+                stamp(note.at),
+                note.state,
+                note.body
+            );
+            let color = match note.state {
+                Delivery::Review => theme.warning,
+                Delivery::Failed | Delivery::Uncertain => theme.danger,
+                _ => theme.muted_foreground,
+            };
+            let row = v_flex()
+                .w_full()
+                .min_w_0()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(sender_identity(
+                            &sender.agent,
+                            model,
+                            cx,
+                        )))
+                        .child(div().flex_none().text_xs().text_color(color).child(format!(
+                            "{:?}  ·  {}",
+                            note.state,
+                            stamp(note.at).rsplit('·').next().unwrap_or_default().trim()
+                        ))),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .truncate()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(note.body.clone()),
+                );
+            panel = panel.child(button_with_aria_label(
+                Button::new(format!("thread-note-{}", note.id))
+                    .ghost()
+                    .w_full()
+                    .h_12()
+                    .px_2()
+                    .tooltip(detail.clone())
+                    .child(row)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.threads.open = true;
+                        this.threads.audit = false;
+                        this.threads.error = None;
+                        this.threads.featured = Some(thread_id.clone());
+                        cx.notify()
+                    })),
+                detail,
+            ));
+        }
+        Some(panel.into_any_element())
     }
     pub(super) fn thread_cards(&self, width: f32, cx: &Context<Self>) -> Option<AnyElement> {
         if !self.threads_available() {
@@ -300,6 +457,8 @@ impl VibexWorkbench {
                             return;
                         }
                         this.threads.open = true;
+                        this.threads.audit = false;
+                        this.threads.featured = None;
                         this.threads.error = None;
                         cx.notify()
                     })),
@@ -637,6 +796,12 @@ impl VibexWorkbench {
                 ))
             }
             let mut ordered = b.threads.iter().collect::<Vec<_>>();
+            if let Some(index) = ordered
+                .iter()
+                .position(|t| vm.featured.as_ref() == Some(&t.id))
+            {
+                stack = stack.child(self.thread_history(ordered.remove(index), cx));
+            }
             ordered.sort_by_key(|t| {
                 std::cmp::Reverse((
                     t.messages
@@ -759,6 +924,11 @@ impl VibexWorkbench {
                 .p_2()
                 .rounded(cx.theme().radius)
                 .bg(cx.theme().background)
+                .child(sender_identity(
+                    &sender.agent,
+                    m.sender_model.as_deref(),
+                    cx,
+                ))
                 .child(hint(format!(
                     "{}   ·   {}   ·   {}   ·   {:?}{}   {}",
                     sender.agent,

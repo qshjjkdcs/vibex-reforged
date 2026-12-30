@@ -10,6 +10,12 @@ The native workbench shares the same 67 colour roles with the settings surfaces,
 
 Home keeps the existing composer, agent, model and workspace selectors. Session activity prioritizes attention, live work and unread completions, then recency. It retains three candidates while scanning existing session summaries. It reads cached plan and usage information only when available. The Inbox links to pending reviews and sessions that need input. Session tabs, split panes, delegation, worktrees, browser controls and approval cards use the existing workbench. The split view includes task context when the runtime supplies it.
 
+## Agent conversations on Home
+
+After enabling Agent Threads globally and for a project, Home shows the three most recent notes across enabled projects. Each row includes the sender model, its brand mark when available, local time, delivery state and a preview. Select the row to bring that pair to the top of Agent Threads. **View all** restores the full list with pending reviews first. Wider windows place conversations beside session activity. Narrow windows stack the two panels.
+
+Vibex reads the sender's effective model from the active runtime binding when the note is proposed. If the binding has no effective model, it uses the session's selected model ID when available. Agents cannot set this field via the message tool. The optional field is local display metadata and is excluded from the receiving prompt. A model switch cannot relabel a saved note. Older notes without a recorded model show **Model unavailable**. Unknown brands fall back to the agent icon.
+
 ## Owner workflow
 
 1. Start two ACP sessions in one local project and workspace. Use normal approval settings. Terminal-only sessions, bots and agents configured to bypass permissions are ineligible.
