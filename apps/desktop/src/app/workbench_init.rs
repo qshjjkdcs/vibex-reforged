@@ -804,6 +804,7 @@ impl VibexWorkbench {
             sidebar_organization_task: None,
             session_group_presentation_task: None,
             threads: Default::default(),
+            home: Default::default(),
             session_group_presentation_recovery_pending: false,
             new_session_agent_drop_target: None,
             collapsed_project_restore: None,
@@ -3651,10 +3652,22 @@ impl VibexWorkbench {
                 .load_or_default(unix_timestamp_ms())
             {
                 Ok(load) => {
+                    // The named Windows preview opts in only on first launch.
+                    // Leave every existing profile (including recovery) untouched.
+                    let mut state = load.state;
+                    if !load.existed_on_disk
+                        && cfg!(target_os = "windows")
+                        && std::env::current_exe().ok().is_some_and(|path| {
+                            path.file_stem().is_some_and(|name| name.eq_ignore_ascii_case("Cryosphere"))
+                        })
+                    {
+                        state.appearance.theme = ModelThemeMode::Dark;
+                        state.appearance.theme_selection.select_dark("cryosphere");
+                    }
                     let note = load.recovered_corrupt_state.then(|| {
                         "Corrupt UI state was quarantined and defaults were restored".to_string()
                     });
-                    (Some(load.state), note)
+                    (Some(state), note)
                 }
                 Err(error) => (
                     None,

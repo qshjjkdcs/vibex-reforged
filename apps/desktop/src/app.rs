@@ -1659,6 +1659,7 @@ pub struct VibexWorkbench {
     sidebar_organization_task: Option<Task<()>>,
     session_group_presentation_task: Option<Task<()>>,
     threads: agent_threads::ThreadPanel,
+    home: cryosphere::HomeState,
     session_group_presentation_recovery_pending: bool,
     new_session_agent_drop_target: Option<NewSessionAgentDropTarget>,
     collapsed_project_restore: Option<BTreeSet<String>>,

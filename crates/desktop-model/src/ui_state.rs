@@ -505,6 +505,17 @@ impl FontSetting {
     }
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CryosphereHomePreferences {
+    pub compact: bool,
+    pub messages_first: bool,
+    pub hide_messages: bool,
+    pub hide_counts: bool,
+    pub wide_activity: bool,
+    pub composer_first: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppearanceUiState {
@@ -521,6 +532,8 @@ pub struct AppearanceUiState {
     /// The built-in landscape is opt-out, independent of a personal wallpaper.
     #[serde(default)]
     pub hide_cryosphere_landscape: bool,
+    #[serde(default)]
+    pub cryosphere_home: CryosphereHomePreferences,
     /// Show the optional, locally rendered boss arena on the new-session home.
     #[serde(default = "default_show_home_arena")]
     pub show_home_arena: bool,
@@ -910,6 +923,7 @@ impl Default for AppearanceUiState {
             reduced_motion: false,
             reduced_transparency: false,
             hide_cryosphere_landscape: false,
+            cryosphere_home: Default::default(),
             show_home_arena: default_show_home_arena(),
             pause_inactive_animation: false,
             high_contrast: false,
@@ -6803,12 +6817,15 @@ mod tests {
         let mut value = serde_json::to_value(DesktopUiStateV1::default()).unwrap();
         let old = value["appearance"].as_object_mut().unwrap();
         old.remove("hideCryosphereLandscape");
+        old.remove("cryosphereHome");
         old.remove("reducedTransparency");
         let mut state = decode_and_migrate(&serde_json::to_vec(&value).unwrap()).unwrap();
         assert!(!state.appearance.hide_cryosphere_landscape);
         assert!(!state.appearance.reduced_transparency);
         state.appearance.theme_selection.select_dark("cryosphere");
         state.appearance.hide_cryosphere_landscape = true;
+        state.appearance.cryosphere_home.compact = true;
+        state.appearance.cryosphere_home.messages_first = true;
         state.appearance.reduced_transparency = true;
         let saved = decode_and_migrate(&serde_json::to_vec(&state).unwrap()).unwrap();
         assert_eq!(saved.appearance, state.appearance);

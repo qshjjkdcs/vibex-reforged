@@ -7,14 +7,26 @@ use vibex_desktop_runtime::{ThreadAction as Action, VibexUseService};
 pub(super) struct ThreadPanel {
     pub(super) open: bool,
     task: Option<Task<()>>,
-    ledger: Ledger,
+    pub(super) ledger: Ledger,
     error: Option<String>,
     project: Option<vibex_core::ProjectId>,
     selected: Option<VibexSessionId>,
     busy: bool,
-    audit: bool,
-    featured: Option<String>,
+    pub(super) audit: bool,
+    pub(super) featured: Option<String>,
+    details: bool,
     page: usize,
+}
+fn delivery_label(state: &Delivery) -> &'static str {
+    match state {
+        Delivery::Review => "Needs review",
+        Delivery::Approved => "Approved",
+        Delivery::Queued => "Waiting to send",
+        Delivery::Delivered => "Delivered",
+        Delivery::Rejected => "Rejected",
+        Delivery::Failed => "Send failed",
+        Delivery::Uncertain => "Delivery unconfirmed",
+    }
 }
 fn stamp(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms)
@@ -195,10 +207,25 @@ impl VibexWorkbench {
         // The ledger is bounded. Keep only three references while merging thread
         // tails, without loading transcripts or querying providers on render.
         let mut latest = Vec::with_capacity(4);
+        let (mut active, mut limited, mut reviews) = (0, 0, 0);
         for thread in &book.threads {
-            if !book.projects.contains_key(&thread.project) {
+            if self
+                .new_session_workspace
+                .project_id
+                .as_ref()
+                .is_some_and(|p| p.as_str() != thread.project)
+                || !book.projects.contains_key(&thread.project)
+            {
                 continue;
             }
+            active += usize::from(thread.status == Status::Active);
+            limited += usize::from(thread.status == Status::LimitReached);
+            reviews += usize::from(
+                thread
+                    .messages
+                    .last()
+                    .is_some_and(|m| m.state == Delivery::Review),
+            );
             for note in thread.messages.iter().rev().take(3) {
                 let pos = latest.partition_point(|&(at, _, _)| at >= note.at);
                 if pos < 3 {
@@ -240,6 +267,21 @@ impl VibexWorkbench {
                             cx.notify()
                         })),
                 ),
+        );
+        let mut summary = format!("{active} active · {reviews} to review");
+        if limited > 0 {
+            summary.push_str(&format!(" · {limited} at limit"))
+        }
+        panel = panel.child(
+            div()
+                .text_xs()
+                .truncate()
+                .text_color(if reviews > 0 {
+                    theme.warning
+                } else {
+                    theme.muted_foreground
+                })
+                .child(summary),
         );
         if latest.is_empty() {
             panel = panel.child(
@@ -285,8 +327,8 @@ impl VibexWorkbench {
                             cx,
                         )))
                         .child(div().flex_none().text_xs().text_color(color).child(format!(
-                            "{:?}  ·  {}",
-                            note.state,
+                            "{}  ·  {}",
+                            delivery_label(&note.state),
                             stamp(note.at).rsplit('·').next().unwrap_or_default().trim()
                         ))),
                 )
@@ -318,185 +360,6 @@ impl VibexWorkbench {
         }
         Some(panel.into_any_element())
     }
-    pub(super) fn thread_cards(&self, width: f32, cx: &Context<Self>) -> Option<AnyElement> {
-        if !self.threads_available() {
-            return None;
-        }
-        let book = &self.threads.ledger;
-        let active = book
-            .threads
-            .iter()
-            .filter(|t| t.status == Status::Active)
-            .count();
-        let waiting = book
-            .threads
-            .iter()
-            .filter_map(|t| {
-                t.messages
-                    .last()
-                    .filter(|m| m.state == Delivery::Review)
-                    .map(|m| (t, m))
-            })
-            .collect::<Vec<_>>();
-        let attention = self
-            .sessions
-            .iter()
-            .chain(self.delegated_sessions.values())
-            .filter(|s| {
-                s.archived_at_ms.is_none()
-                    && s.deleted_at_ms.is_none()
-                    && self.sidebar_session_row_state(s) == AgentSessionState::NeedsInput
-            })
-            .count();
-        let limited = book
-            .threads
-            .iter()
-            .filter(|t| t.status == Status::LimitReached)
-            .count();
-        let subtitle = if !book.enabled {
-            "Off  ·  Set up a pair".to_string()
-        } else if limited > 0 {
-            format!("{active} active  ·  {limited} at limit")
-        } else {
-            match book.projects.len() {
-                0 => "Choose a project".to_owned(),
-                1 => format!("{active} active  ·  1 project"),
-                n => format!("{active} active  ·  {n} projects"),
-            }
-        };
-        let preview = waiting
-            .iter()
-            .max_by_key(|(_, m)| m.at)
-            .map(|(t, m)| format!("{}  ·  {}", t.peers[m.sender].agent, m.body))
-            .unwrap_or_else(|| {
-                if attention == 1 {
-                    "1 session needs input".to_owned()
-                } else if attention > 1 {
-                    format!("{attention} sessions need input")
-                } else if let Some((t, m)) = book
-                    .threads
-                    .iter()
-                    .filter_map(|t| t.messages.last().map(|m| (t, m)))
-                    .max_by_key(|(_, m)| m.at)
-                {
-                    format!(
-                        "{} · {:?} · {}",
-                        t.peers[m.sender].agent,
-                        m.state,
-                        stamp(m.at)
-                    )
-                } else {
-                    "No pending requests".to_string()
-                }
-            });
-        let card = |id: &'static str,
-                    icon: &'static str,
-                    title: String,
-                    detail: String,
-                    highlight: bool| {
-            let color = if highlight {
-                cx.theme().primary
-            } else {
-                cx.theme().foreground
-            };
-            let line = h_flex()
-                .items_center()
-                .gap_2()
-                .w_full()
-                .min_w_0()
-                .child(sidebar_icon(icon).text_color(cx.theme().primary))
-                .child(
-                    div()
-                        .text_sm()
-                        .font_medium()
-                        .text_color(color)
-                        .truncate()
-                        .child(title.clone()),
-                )
-                .child(div().flex_1())
-                .child(
-                    Icon::new(IconName::ChevronRight)
-                        .small()
-                        .text_color(cx.theme().muted_foreground),
-                );
-            let body = v_flex().gap_1().w_full().min_w_0().child(line).child(
-                div()
-                    .w_full()
-                    .text_xs()
-                    .truncate()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(detail.clone()),
-            );
-            let label = format!("{title}. {detail}");
-            button_with_aria_label(
-                Button::new(id)
-                    .ghost()
-                    .w_full()
-                    .h(px(68.))
-                    .px_3()
-                    .child(body)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if id == "thread-inbox"
-                            && this.threads.ledger.threads.iter().all(|t| {
-                                !t.messages
-                                    .last()
-                                    .is_some_and(|m| m.state == Delivery::Review)
-                            })
-                            && let Some(s) = this
-                                .sessions
-                                .iter()
-                                .chain(this.delegated_sessions.values())
-                                .find(|s| {
-                                    s.deleted_at_ms.is_none()
-                                        && s.archived_at_ms.is_none()
-                                        && this.sidebar_session_row_state(s)
-                                            == AgentSessionState::NeedsInput
-                                })
-                        {
-                            this.select_session(s.id.clone(), cx);
-                            return;
-                        }
-                        this.threads.open = true;
-                        this.threads.audit = false;
-                        this.threads.featured = None;
-                        this.threads.error = None;
-                        cx.notify()
-                    })),
-                label,
-            )
-        };
-        let box_card = |body: AnyElement| surface(cx).p_0().flex_1().child(body);
-        let left = card(
-            "thread-manager",
-            "icons/vibex/workflow.svg",
-            "Agent Threads".to_string(),
-            subtitle,
-            false,
-        );
-        let right = card(
-            "thread-inbox",
-            "icons/vibex/layers.svg",
-            if waiting.is_empty() {
-                "Inbox".to_owned()
-            } else {
-                format!("Inbox  ·  {} new", waiting.len())
-            },
-            preview,
-            !waiting.is_empty() || attention > 0,
-        );
-        Some(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .gap_2()
-                .child(box_card(left.into_any_element()))
-                .when(width > 440., |r| {
-                    r.child(box_card(right.into_any_element()))
-                })
-                .into_any_element(),
-        )
-    }
-
     pub(super) fn thread_panel(&self, width: f32, cx: &Context<Self>) -> AnyElement {
         let vm = &self.threads;
         let b = &vm.ledger;
@@ -539,6 +402,17 @@ impl VibexWorkbench {
             .child(div().font_semibold().child("Agent Threads"))
             .child(div().flex_1())
             .child(
+                Button::new("threads-details")
+                    .small()
+                    .ghost()
+                    .label(if vm.details { "Hide IDs" } else { "Show IDs" })
+                    .tooltip("Show the exact chat, workspace and thread identifiers")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.threads.details = !this.threads.details;
+                        cx.notify()
+                    })),
+            )
+            .child(
                 Button::new("threads-audit")
                     .small()
                     .ghost()
@@ -551,9 +425,9 @@ impl VibexWorkbench {
             .child(self.thread_action_button(
                 "threads-global".into(),
                 if b.enabled {
-                    "Disable globally"
+                    "Turn off Agent Threads"
                 } else {
-                    "Enable globally"
+                    "Turn on Agent Threads"
                 },
                 Action::Global(!b.enabled),
                 cx,
@@ -574,7 +448,7 @@ impl VibexWorkbench {
                 "—".into()
             };
             stack=stack.child(surface(cx).child("Lifetime activity").child(sub(format!("Pairs  {}    ·    Notes  {}    ·    Reply rate  {}    ·    Limit hits  {}    ·    Repeats blocked  {}",b.started,b.sent,rate,b.limit_hits,b.duplicates)))
- .child(sub("Provider cost and saved interventions are not attributed.".into())));
+ .child(sub("This log does not track cost or time saved.".into())));
             for e in b.events.iter().rev() {
                 stack = stack.child(
                     surface(cx)
@@ -587,11 +461,11 @@ impl VibexWorkbench {
                 );
             }
         } else {
-            let mut setup=surface(cx).child(div().font_medium().child("Collaboration controls"))
- .child(sub("Only named sessions in one workspace can exchange notes. You review each delivery. The receiving agent uses its existing tools, permissions and account. A turn may incur provider charges.".into()));
+            let mut setup=surface(cx).child(div().font_medium().child("Connect two chats"))
+ .child(sub("Choose two chats in one workspace. You review every message before it goes through. The receiving agent can use its existing tools and permissions. Your provider may charge for each turn.".into()));
             if !b.enabled {
                 setup = setup.child(div().text_sm().text_color(theme.primary).child(
-                    "Off globally   ·   Enable here, then opt in a project and allow a pair.",
+                    "First turn on Agent Threads above. Then choose a project and connect two chats.",
                 ));
             } else if let Some(pid) = project {
                 let name = self
@@ -660,7 +534,7 @@ impl VibexWorkbench {
                     };
                     setup=setup.child(h_flex().flex_wrap().gap_2().items_center().child(sub(format!("24 h   ·   {n}/{} notes   ·   {tokens}/{} estimated input tokens",l.daily_messages,l.daily_tokens))).child(div().flex_1())
  .child(self.thread_action_button("thread-limits".into(),if l==strict{"Use standard limits"}else{"Use lower limits"},Action::Project(project_id.clone(),Some(next)),cx)))
- .child(sub(format!("{} notes per pair   ·   {} hops   ·   {} outbound per agent/hour   ·   {} h expiry",l.messages,l.hops,l.per_hour,l.hours)));
+ .child(sub(format!("{} notes per pair   ·   {} direction changes   ·   {} outbound per agent/hour   ·   {} h expiry",l.messages,l.hops,l.per_hour,l.hours)));
                     let mut eligible = Vec::new();
                     for s in self.sessions.iter().chain(self.delegated_sessions.values()) {
                         if s.project_id == *pid
@@ -696,9 +570,13 @@ impl VibexWorkbench {
                         .gap_2()
                         .flex_wrap()
                         .child(div().text_sm().font_medium().child(if let Some(s) = first {
-                            format!("Allow a peer for {} · {}", s.agent_id.as_str(), s.title)
+                            format!(
+                                "Choose a second chat for {} · {}",
+                                s.agent_id.as_str(),
+                                s.title
+                            )
                         } else {
-                            "Select the first session".to_owned()
+                            "Choose the first chat".to_owned()
                         }))
                         .child(div().flex_1());
                     if first.is_some() {
@@ -735,7 +613,7 @@ impl VibexWorkbench {
                     setup = setup.child(choose);
                     if eligible.is_empty() {
                         setup = setup.child(sub(
-                            "Open two ACP sessions with approvals enabled in the same workspace."
+                            "Open two chats in the same workspace. Both agents must support ACP and ask for approval."
                                 .into(),
                         ))
                     }
@@ -745,7 +623,7 @@ impl VibexWorkbench {
                         let control = if let Some(a) = first {
                             self.thread_action_button(
                                 key,
-                                "Allow pair",
+                                "Connect chats",
                                 Action::Pair(project_id.clone(), a.id.clone(), id),
                                 cx,
                             )
@@ -791,9 +669,7 @@ impl VibexWorkbench {
                     }
                 }
             } else {
-                setup = setup.child(sub(
-                    "Choose a project below the home composer to configure its sessions.".into(),
-                ))
+                setup = setup.child(sub("Choose a project on Home to see its chats here.".into()))
             }
             let mut ordered = b.threads.iter().collect::<Vec<_>>();
             if let Some(index) = ordered
@@ -888,14 +764,16 @@ impl VibexWorkbench {
         let mut panel = surface(cx)
             .child(controls)
             .child(hint(format!(
-                "{}   ·   {}/{} notes   ·   {}/{} hops",
+                "{}   ·   {}/{} notes   ·   {}/{} direction changes",
                 stamp(t.updated),
                 t.messages.len(),
                 l.messages,
                 t.hops(),
                 l.hops
             )))
-            .child(hint(format!("{}   ·   {}", t.id, t.workspace)));
+            .when(self.threads.details, |d| {
+                d.child(hint(format!("{}   ·   {}", t.id, t.workspace)))
+            });
         for peer in &t.peers {
             let title = self
                 .registered_session(peer.session.as_str())
@@ -914,7 +792,9 @@ impl VibexWorkbench {
                             .truncate()
                             .child(format!("{}   ·   {title}", peer.agent)),
                     )
-                    .child(hint(peer.session.as_str().to_owned())),
+                    .when(self.threads.details, |d| {
+                        d.child(hint(peer.session.as_str().to_owned()))
+                    }),
             )
         }
         for m in t.messages.iter().rev() {
@@ -930,11 +810,14 @@ impl VibexWorkbench {
                     cx,
                 ))
                 .child(hint(format!(
-                    "{}   ·   {}   ·   {}   ·   {:?}{}   {}",
-                    sender.agent,
-                    sender.session.as_str(),
+                    "{}{}   ·   {}{}   {}",
+                    if self.threads.details {
+                        format!("{} · {} · ", sender.agent, sender.session.as_str())
+                    } else {
+                        String::new()
+                    },
                     stamp(m.at),
-                    m.state,
+                    delivery_label(&m.state),
                     if m.read { " · read" } else { "" },
                     m.reference.as_deref().unwrap_or_default()
                 )))
@@ -946,7 +829,7 @@ impl VibexWorkbench {
                         .flex_wrap()
                         .gap_2()
                         .child(hint(format!(
-                            "Untrusted note to {}",
+                            "Check this untrusted message before sending it to {}",
                             t.peers[1 - m.sender].agent
                         )))
                         .child(div().flex_1())
@@ -959,7 +842,7 @@ impl VibexWorkbench {
                         .when(enabled && t.status == Status::Active, |r| {
                             r.child(self.thread_action_button(
                                 format!("deliver-{}", m.id),
-                                "Deliver once",
+                                "Send once",
                                 Action::Deliver(m.id.clone()),
                                 cx,
                             ))

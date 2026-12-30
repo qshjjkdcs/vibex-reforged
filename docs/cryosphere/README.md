@@ -1,27 +1,37 @@
 # Cryosphere and Agent Threads
 
-This is a local research branch based on Vibex 13ae0e9. The application, its AGPL-3.0-or-later licence and upstream notices retain the Vibex identity. No change to Tritium is required.
+This is a research preview based on Vibex 13ae0e9. The application, its AGPL-3.0-or-later licence and upstream notices retain the Vibex identity. No change to Tritium is required.
 
 ## Try the workstation
 
-Open Settings → Appearance → Dark → Show all themes → Cryosphere. The built-in dark palette is independent of the light selection. Pick another dark palette to switch back. The palette is authored in `crates/vibex-ui/theme/tokens.json`. Regenerate the Rust table with `node scripts/generate-tokens.mjs --write`.
+On Windows, a first launch of **Cryosphere.exe** with a new profile selects the dark Cryosphere theme. It respects existing profiles. To switch manually, open Settings → Appearance → Dark → Show all themes → Cryosphere. The built-in dark palette is independent of the light selection. Pick another dark palette to switch back. The palette is authored in `crates/vibex-ui/theme/tokens.json`. Regenerate the Rust table with `node scripts/generate-tokens.mjs --write`.
 
 The native workbench shares the same 67 colour roles with the settings surfaces, syntax highlighting and terminal. The six anchors are midnight obsidian, deep navy, glacial steel, glacier blue, platinum silver and frost white. Warnings, errors and success retain independent colours. The first-party scene is a static generated image in `apps/desktop/assets/cryosphere.png`. It uses the wallpaper layer, without an animation clock or a full-window blur pass. A personal wallpaper takes priority. Turn off Cryosphere landscape for a plain backdrop. Reduced transparency removes the wallpaper and restores solid panels. Reduced motion and the inactive-window pause setting use the existing GPUI animation controls.
 
-Home keeps the existing composer, agent, model and workspace selectors. Session activity prioritizes attention, live work and unread completions, then recency. It retains three candidates while scanning existing session summaries. It reads cached plan and usage information only when available. The Inbox links to pending reviews and sessions that need input. Session tabs, split panes, delegation, worktrees, browser controls and approval cards use the existing workbench. The split view includes task context when the runtime supplies it.
+## Find your way around Home
+
+- **Choose project** opens the folder picker and project list. When no project is selected, Home summarizes all visible projects. The task will use a temporary folder until you choose a project. Check the folder and agent before sending.
+- **Working now** lists starting or running chats. **Steps done** counts only steps in recent plans loaded in memory. A dash means there is no reported plan or data is unavailable. This is not an estimate of overall project completion.
+- **Needs review** opens agent questions, permission prompts and proposed messages. **Problems** filters to chats reporting an error or a failed plan step. Select a chat to open it. Select a card again to clear its filter.
+- **Activity** puts requests and work in progress first. **Recent updates** orders chats by their last update. Hover over an activity row for its folder, branch and token count when available. **Usage** opens usage history. **Code reviews** opens Repo Hub for repository checks.
+- **Computer** samples processor load, memory use and free space on the application drive while the panel is active. A warning appears at 90% utilization. It reports whole-machine readings, without guessing at GPU utilization or attributing activity to a specific agent.
+- **Catch me up**, **Make a plan** and **Check tests** fill an empty message box with an editable draft. Check the agent, model, project and request before sending. These buttons alone neither call a model nor start a task. A draft asking an agent to wait for approval is a request to the agent. Use the actual permission controls for enforcement.
+- **Customize** changes the density, panel order, relative width and landscape. You can hide the counts or conversation preview or put the message box first. **Restore layout** resets only Home and its landscape setting.
+
+Session tabs, split panes, delegation, worktrees, browser controls and approval cards use the existing workbench. The split view includes task context when the runtime supplies it.
 
 ## Agent conversations on Home
 
-After enabling Agent Threads globally and for a project, Home shows the three most recent notes across enabled projects. Each row includes the sender model, its brand mark when available, local time, delivery state and a preview. Select the row to bring that pair to the top of Agent Threads. **View all** restores the full list with pending reviews first. Wider windows place conversations beside session activity. Narrow windows stack the two panels.
+After enabling Agent Threads globally and for a project, Home shows the three most recent notes for the selected project, or across enabled projects when viewing all projects. Each row includes the sender model, its brand mark when available, local time, delivery state and a preview. Select the row to bring that pair to the top of Agent Threads. **View all** restores the full list with pending reviews first. Wider windows place conversations beside session activity. Narrow windows stack the two panels.
 
 Vibex reads the sender's effective model from the active runtime binding when the note is proposed. If the binding has no effective model, it uses the session's selected model ID when available. Agents cannot set this field via the message tool. The optional field is local display metadata and is excluded from the receiving prompt. A model switch cannot relabel a saved note. Older notes without a recorded model show **Model unavailable**. Unknown brands fall back to the agent icon.
 
 ## Owner workflow
 
 1. Start two ACP sessions in one local project and workspace. Use normal approval settings. Terminal-only sessions, bots and agents configured to bypass permissions are ineligible.
-2. Open Agent Threads on Home. Enable it globally, select and enable the project, select the first session and explicitly allow the second. Verify both session IDs, particularly when the agents have the same name. The two switches default to off. Enabling the theme alone starts no conversations.
+2. Open Agent Threads on Home. Enable it globally, select and enable the project, select the first session and explicitly allow the second. Use **Show IDs** to verify both chat IDs, particularly when the agents have the same name. The two switches default to off. Enabling the theme alone starts no conversations.
 3. Have a participating agent refresh its tool list. Clients which cache MCP tools may need a session reconnect. Changed runtime bindings invalidate old pairs. Close the old pair and allow the new one explicitly.
-4. Inspect the proposed note and reference in Inbox. Reject it or choose Deliver once. Each direction requires a new decision. Busy targets stay in review until the owner tries again. Delivering may start a billable turn on the target's existing account.
+4. Open **Needs review** or select the message in **Agent conversations**. Check its content and destination. Choose **Reject** or **Send once**. Each direction requires a new decision. Busy targets stay in review until the owner tries again. Delivering may start a billable turn on the target's existing account.
 5. Pause suspends future delivery. Close removes the pair from the agents' tools. Use the session's own Stop control for a turn already dispatched. Re-enable and reopen explicitly after disabling. Switching colour themes does not revoke authorization.
 
 ## Boundary and data flow
@@ -71,7 +81,7 @@ The native Linux desktop was built with the driver feature on WSL in an isolated
 | Check | Observed |
 | --- | --- |
 | Desktop UI gate | 37 palettes, 67 roles per palette, 489 Rust UI files and both negative-case suites passed |
-| Desktop model | 495 passed, one ignored, including legacy profile migration |
+| Desktop model (preview 1) | 495 passed, one ignored, including legacy profile migration |
 | Desktop appearance, theme, wallpaper, contrast and palette tests | 90 passed |
 | Vibex Use | 100 passed, including the 36 integration tests and six Agent Threads cases |
 | Queue integration | Two distinct offline ACP identities, real durable submission queue, test dispatcher, owner review, reply, pause, refusal, limit and closure |
@@ -92,7 +102,7 @@ The tests used unoptimized dependencies with debug info disabled. The desktop mo
 
 ## Native comparison
 
-The original Vibex dark theme and Cryosphere were captured in the same build with the same offline sessions on a 1360 × 864 window. The test fixture uses the local demo branch. Synthetic agent messages and usage in these captures are for verification only.
+The original Vibex dark theme and the first Cryosphere preview were captured in the same build with the same offline sessions on a 1360 × 864 window. The test fixture uses the local demo branch. Synthetic agent messages and usage in these captures are for verification only.
 
 | Original | Cryosphere |
 | --- | --- |

@@ -1764,6 +1764,13 @@ impl VibexWorkbench {
             popover_foreground,
             cx,
         );
+        let dashboard = polar && !self.new_session_expanded && !plugin_authoring_active;
+        let mut workspace_button = Some(workspace_button);
+        let selector = if dashboard {
+            workspace_button.take()
+        } else {
+            None
+        };
         let can_create_worktree = self.backend.as_ref().is_some_and(|backend| {
             backend
                 .capabilities()
@@ -2172,7 +2179,7 @@ impl VibexWorkbench {
                     this.child(div().flex_none().child(dir_control))
                 })
                 .when(!plugin_authoring_active, |this| {
-                    this.child(div().flex_none().child(workspace_button))
+                    this.when_some(workspace_button, |this, button| this.child(div().flex_none().child(button)))
                         .when(show_location_control, |this| {
                             this.child(div().flex_none().child(location_control))
                         })
@@ -2255,23 +2262,29 @@ impl VibexWorkbench {
             && !self.agent_action_pending
             && !creation_pending;
         let new_session_slogan = (!polar).then(|| new_session_slogan_line(self, cx));
-        let activity = (polar && !self.new_session_expanded && !plugin_authoring_active)
-            .then(|| self.cryosphere_activity(column_width, cx));
+        let mut activity = dashboard
+            .then(|| self.cryosphere_activity((column_width - 48.).min(980.), selector, cx));
+        let leading = if self.ui_state.appearance.cryosphere_home.composer_first {
+            None
+        } else {
+            activity.take()
+        };
         let new_session_rephrase_undo =
             self.render_new_session_rephrase_undo(!creation_pending, cx);
         let input_geometry_entity = cx.weak_entity();
         let surface_geometry_entity = cx.weak_entity();
         let content = v_flex()
                     .w_full()
-                    .max_w(px(768.0))
+                    .max_w(px(if dashboard { 980. } else { 768. }))
                     .min_w_0()
                     .min_h_0()
                     .flex_1()
                     .justify_center()
                     .gap_5()
+                    .when(dashboard, |d| d.flex_none().justify_start().gap_3())
                     .child(
                         v_flex()
-                            .id("new-session-intro")
+                            .id("new-session-intro").when(dashboard, |d| d.hidden())
                             // The guardian roams behind this copy and the copy
                             // itself does nothing, so the band stays transparent
                             // to the pointer. An occluding band here covered a
@@ -2282,7 +2295,7 @@ impl VibexWorkbench {
                             .min_w_0()
                             .items_center()
                             .text_center()
-                            .when(polar && !self.new_session_expanded, |this| this.child(self.cryosphere_heading(cx)))
+
                             .when_some(new_session_slogan, |this, new_session_slogan| this.child(
                                 v_flex()
                                     .items_center()
@@ -2307,6 +2320,8 @@ impl VibexWorkbench {
                                     ),
                             ))
                     )
+                    .children(leading)
+                    .when(dashboard, |d| d.child(self.home_composer_actions(cx)))
                     .child(
                         v_flex()
                             .id("new-session-compose")
@@ -2445,7 +2460,7 @@ impl VibexWorkbench {
                                     }))
                                     .child(
                                         h_flex()
-                                            .min_h(px(112.0))
+                                            .min_h(px(if dashboard { 78.0 } else { 112.0 }))
                                             .min_w_0()
                                             .items_start()
                                             .when(self.new_session_expanded, |this| this.flex_1())
@@ -3182,6 +3197,13 @@ impl VibexWorkbench {
                 .into_any_element()
         };
         let project_trigger_bounds_entity = cx.weak_entity();
+        let workspace_label = if theme::cryosphere(cx.theme().is_dark())
+            && !self.new_session_expanded
+        {
+            if active_project_id.is_some() { "Switch project" } else { "Choose project" }.to_string()
+        } else {
+            workspace_label
+        };
         let workspace_trigger_content = h_flex()
             .h_full()
             .min_w_0()
