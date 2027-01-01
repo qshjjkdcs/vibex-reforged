@@ -1158,11 +1158,28 @@ impl VibexWorkbench {
             .pt_2()
             .gap_1()
             .child(
-                div()
-                    .text_sm()
-                    .font_medium()
-                    .text_color(theme.sidebar_foreground.opacity(0.52))
-                    .child(locale::text("Team chats", "团队聊天", "團隊聊天")),
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_medium()
+                            .text_color(theme.sidebar_foreground.opacity(0.52))
+                            .child(locale::text("Team chats", "团队聊天", "團隊聊天")),
+                    )
+                    .child(
+                        Button::new("sidebar-open-collaboration-hub")
+                            .xsmall()
+                            .ghost()
+                            .label("Agent Hub")
+                            .tooltip("Open the project's Agent Collaboration Hub")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_new_session(None, window, cx);
+                                this.open_comm_hub(window, cx)
+                            })),
+                    ),
             )
             .children(projects.into_iter().map(|(project_id, project_name)| {
                 let selected = self.is_team_chat_open_for_project(project_id.as_str());
@@ -1180,6 +1197,7 @@ impl VibexWorkbench {
                 .label(project_name)
                 .tooltip(tooltip)
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_new_session(None, window, cx);
                     this.open_team_chat_for_project(project_id.clone(), window, cx);
                 }))
             }))
@@ -8142,6 +8160,7 @@ impl VibexWorkbench {
                                     .on_click(cx.listener(
                                         move |this, _, window, cx| {
                                             cx.stop_propagation();
+                                            this.open_new_session(None, window, cx);
                                             this.open_team_chat_for_project(
                                                 team_chat_project_id.clone(),
                                                 window,

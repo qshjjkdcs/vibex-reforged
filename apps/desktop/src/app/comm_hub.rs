@@ -13,6 +13,50 @@ use vibex_desktop_runtime::{
     HubSnapshot, HUB_MAX_REFERENCES,
 };
 
+#[derive(Clone, Copy)]
+enum HubLimitKind {
+    AgentMessages,
+    AgentWakes,
+    ChannelWakes,
+    Consecutive,
+}
+
+impl HubLimitKind {
+    fn key(self) -> &'static str {
+        match self {
+            Self::AgentMessages => "agent-messages",
+            Self::AgentWakes => "agent-wakes",
+            Self::ChannelWakes => "channel-wakes",
+            Self::Consecutive => "consecutive",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::AgentMessages => "Agent messages / hr",
+            Self::AgentWakes => "Wakes / agent / hr",
+            Self::ChannelWakes => "Wakes / channel / hr",
+            Self::Consecutive => "Pause after agent messages",
+        }
+    }
+
+    fn bounds(self) -> (u32, u32) {
+        match self {
+            Self::AgentMessages => (5, 300),
+            Self::AgentWakes => (1, 120),
+            Self::ChannelWakes => (1, 300),
+            Self::Consecutive => (2, 100),
+        }
+    }
+
+    fn step(self) -> u32 {
+        match self {
+            Self::AgentMessages | Self::ChannelWakes => 5,
+            Self::AgentWakes | Self::Consecutive => 1,
+        }
+    }
+}
+
 pub(super) struct CommHubPanel {
     pub open: bool,
     /// The project whose Team chat the owner opened. Each project resolves its
@@ -22,6 +66,8 @@ pub(super) struct CommHubPanel {
     scope: Option<HubScopeCandidate>,
     snapshot: Option<HubSnapshot>,
     channel_id: Option<String>,
+    /// When set, the feed is restricted to this root message and its replies.
+    thread_root: Option<String>,
     page: Option<HubPage>,
     /// When set, the feed is anchored to include this sequence (used when a
     /// search hit opens older history). A normal refresh keeps this view until
@@ -56,6 +102,7 @@ impl Default for CommHubPanel {
             scope: None,
             snapshot: None,
             channel_id: None,
+            thread_root: None,
             page: None,
             anchor_seq: None,
             search: None,
@@ -89,6 +136,16 @@ fn hub_time(ms: i64) -> String {
                 .to_string()
         })
         .unwrap_or_default()
+}
+
+fn hub_token_label(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        format!("{:.1}M", tokens as f64 / 1_000_000.0)
+    } else if tokens >= 1_000 {
+        format!("{:.1}k", tokens as f64 / 1_000.0)
+    } else {
+        tokens.to_string()
+    }
 }
 
 fn hub_model_label(model: Option<&str>) -> String {
@@ -438,6 +495,7 @@ impl VibexWorkbench {
         // never leaves the page pointed at another project's hub.
         self.comm_hub.scope = None;
         self.comm_hub.channel_id = None;
+        self.comm_hub.thread_root = None;
         self.comm_hub.page = None;
         self.comm_hub.anchor_seq = None;
         self.comm_hub.search = None;
@@ -525,10 +583,14 @@ impl VibexWorkbench {
         } else {
             self.comm_hub.channel_id.clone()
         };
-        let before = self
-            .comm_hub
-            .anchor_seq
-            .map(|seq| seq.saturating_add(1));
+        let requested_thread = self.comm_hub.thread_root.clone();
+        let before = if requested_thread.is_some() {
+            None
+        } else {
+            self.comm_hub
+                .anchor_seq
+                .map(|seq| seq.saturating_add(1))
+        };
         let initial = self.comm_hub.snapshot.is_none();
         if initial {
             self.comm_hub.loading = true;
@@ -573,6 +635,7 @@ impl VibexWorkbench {
                         after_seq: None,
                         before_seq: before,
                         limit: Some(60),
+                        thread_root: requested_thread.clone(),
                     })?);
                 }
             }
@@ -651,6 +714,55 @@ impl VibexWorkbench {
             });
         })
         .detach();
+    }
+
+    fn comm_hub_adjust_limit(
+        &mut self,
+        kind: HubLimitKind,
+        delta: i32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snapshot) = self
+            .comm_hub
+            .snapshot
+            .as_ref()
+            .filter(|snapshot| snapshot.enabled)
+        else {
+            return;
+        };
+        let Some(scope) = self.comm_hub.scope.clone() else {
+            return;
+        };
+        let mut settings = snapshot.settings;
+        let (min, max) = kind.bounds();
+        let amount = i64::from(delta) * i64::from(kind.step());
+        let clamp = |value: u32| {
+            (i64::from(value) + amount).clamp(i64::from(min), i64::from(max)) as u32
+        };
+        match kind {
+            HubLimitKind::AgentMessages => {
+                settings.hourly_agent_messages = clamp(settings.hourly_agent_messages)
+            }
+            HubLimitKind::AgentWakes => {
+                settings.hourly_agent_wakes = clamp(settings.hourly_agent_wakes)
+            }
+            HubLimitKind::ChannelWakes => {
+                settings.hourly_channel_wakes = clamp(settings.hourly_channel_wakes)
+            }
+            HubLimitKind::Consecutive => {
+                settings.max_consecutive_agent_messages =
+                    clamp(settings.max_consecutive_agent_messages)
+            }
+        }
+        self.comm_hub_action(
+            HubAction::SetSettings {
+                project_id: scope.project_id,
+                workspace_id: scope.workspace_id,
+                settings,
+            },
+            "Communication limits updated.".into(),
+            cx,
+        );
     }
 
     fn comm_hub_enable(&mut self, cx: &mut Context<Self>) {
@@ -736,6 +848,7 @@ impl VibexWorkbench {
             return;
         }
         self.comm_hub.channel_id = Some(channel_id);
+        self.comm_hub.thread_root = None;
         self.comm_hub.anchor_seq = None;
         self.comm_hub.page = None;
         self.comm_hub.search = None;
@@ -750,8 +863,36 @@ impl VibexWorkbench {
 
     fn comm_hub_show_latest(&mut self, cx: &mut Context<Self>) {
         self.comm_hub.anchor_seq = None;
+        self.comm_hub.thread_root = None;
         self.comm_hub.page = None;
         self.comm_hub_refresh(cx);
+    }
+
+    fn comm_hub_open_thread(
+        &mut self,
+        channel_id: String,
+        root_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.comm_hub.channel_id = Some(channel_id);
+        self.comm_hub.thread_root = Some(root_id.clone());
+        self.comm_hub.reply_to = Some(root_id);
+        self.comm_hub.anchor_seq = None;
+        self.comm_hub.page = None;
+        self.comm_hub.search = None;
+        self.comm_hub.confirm_full_access = None;
+        self.comm_hub.notice = None;
+        self.comm_hub_refresh(cx);
+        cx.notify();
+    }
+
+    fn comm_hub_close_thread(&mut self, cx: &mut Context<Self>) {
+        self.comm_hub.thread_root = None;
+        self.comm_hub.reply_to = None;
+        self.comm_hub.anchor_seq = None;
+        self.comm_hub.page = None;
+        self.comm_hub_refresh(cx);
+        cx.notify();
     }
 
     fn comm_hub_toggle_mention(&mut self, role_id: String, cx: &mut Context<Self>) {
@@ -951,7 +1092,11 @@ impl VibexWorkbench {
             channel_id,
             body,
             mentions: self.comm_hub.mentions.iter().cloned().collect(),
-            reply_to: self.comm_hub.reply_to.clone(),
+            reply_to: self
+                .comm_hub
+                .reply_to
+                .clone()
+                .or_else(|| self.comm_hub.thread_root.clone()),
             references,
         };
         let _ = scope;
@@ -1049,6 +1194,7 @@ impl VibexWorkbench {
 
     fn comm_hub_open_hit(&mut self, channel_id: String, seq: i64, cx: &mut Context<Self>) {
         self.comm_hub.channel_id = Some(channel_id);
+        self.comm_hub.thread_root = None;
         self.comm_hub.anchor_seq = Some(seq);
         self.comm_hub.page = None;
         self.comm_hub.search = None;
@@ -1154,6 +1300,7 @@ impl VibexWorkbench {
             self.comm_hub.channel_id = Some(team);
         }
         self.comm_hub.anchor_seq = None;
+        self.comm_hub.thread_root = None;
         self.comm_hub.page = None;
         self.comm_hub.search = None;
         self.comm_hub.mentions.clear();
@@ -1430,6 +1577,20 @@ impl VibexWorkbench {
                         ),
                 )
                 .child(hub_text(format!("{model}{effort}"), cx));
+            if let Some(total) = agent.tokens_total {
+                let mut usage = format!("Tokens used: {}", hub_token_label(total));
+                if let (Some(used), Some(limit)) = (agent.context_used, agent.context_limit)
+                    && limit > 0
+                {
+                    usage.push_str(&format!(
+                        " · context {} / {} ({}%)",
+                        hub_token_label(used),
+                        hub_token_label(limit),
+                        used.saturating_mul(100) / limit,
+                    ));
+                }
+                card = card.child(hub_text(usage, cx));
+            }
             if agent.standby {
                 card = card.child(
                     h_flex().w_full().flex_wrap().gap_1().child(hub_badge(
@@ -1535,18 +1696,79 @@ impl VibexWorkbench {
                 body = body.child(row);
             }
         }
+        let limit_rows = [
+            (
+                HubLimitKind::AgentMessages,
+                snapshot.settings.hourly_agent_messages,
+            ),
+            (
+                HubLimitKind::AgentWakes,
+                snapshot.settings.hourly_agent_wakes,
+            ),
+            (
+                HubLimitKind::ChannelWakes,
+                snapshot.settings.hourly_channel_wakes,
+            ),
+            (
+                HubLimitKind::Consecutive,
+                snapshot.settings.max_consecutive_agent_messages,
+            ),
+        ];
         body = body.child(
-            div()
+            v_flex()
                 .pt_2()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(format!(
-                    "Limits: {} agent msgs/hr · {} wakes/agent/hr · {} wakes/channel/hr · pause after {} consecutive agent messages.",
-                    snapshot.settings.hourly_agent_messages,
-                    snapshot.settings.hourly_agent_wakes,
-                    snapshot.settings.hourly_channel_wakes,
-                    snapshot.settings.max_consecutive_agent_messages
-                )),
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_semibold()
+                        .child("Discussion budgets"),
+                )
+                .children(limit_rows.into_iter().map(|(kind, value)| {
+                    let (min, max) = kind.bounds();
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("{}: {value}", kind.label())),
+                        )
+                        .child(
+                            Button::new(format!(
+                                "comm-hub-limit-down-{}",
+                                kind.key()
+                            ))
+                            .xsmall()
+                            .ghost()
+                            .compact()
+                            .label("−")
+                            .disabled(self.comm_hub.busy || value <= min)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.comm_hub_adjust_limit(kind, -1, cx)
+                            })),
+                        )
+                        .child(
+                            Button::new(format!(
+                                "comm-hub-limit-up-{}",
+                                kind.key()
+                            ))
+                            .xsmall()
+                            .ghost()
+                            .compact()
+                            .label("+")
+                            .disabled(self.comm_hub.busy || value >= max)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.comm_hub_adjust_limit(kind, 1, cx)
+                            })),
+                        )
+                })),
         );
         panel = panel.child(
             div()
@@ -1713,6 +1935,8 @@ impl VibexWorkbench {
             card = card.child(row);
         }
         let reply_id = message.id.clone();
+        let thread_id = message.id.clone();
+        let thread_channel = message.channel_id.clone();
         let pin_seq = message.seq;
         let pinned = message.pinned;
         let actions = h_flex()
@@ -1739,6 +1963,19 @@ impl VibexWorkbench {
                     .disabled(self.comm_hub.busy)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.comm_hub_toggle_pin(pin_seq, pinned, cx)
+                    })),
+            )
+            .child(
+                Button::new(format!("comm-hub-thread-{}", message.id))
+                    .small()
+                    .ghost()
+                    .label("Thread")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.comm_hub_open_thread(
+                            thread_channel.clone(),
+                            thread_id.clone(),
+                            cx,
+                        )
                     })),
             );
         card.child(actions).into_any_element()
@@ -1965,6 +2202,31 @@ impl VibexWorkbench {
             .p_3()
             .border_t_1()
             .border_color(theme.border);
+        if self.comm_hub.thread_root.is_some() {
+            composer = composer.child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Viewing one discussion thread. New messages reply here."),
+                    )
+                    .child(
+                        Button::new("comm-hub-thread-close")
+                            .small()
+                            .ghost()
+                            .label("Back to channel")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.comm_hub_close_thread(cx)
+                            })),
+                    ),
+            );
+        }
         if let Some(reply_id) = self.comm_hub.reply_to.as_deref() {
             let text = self
                 .comm_hub
@@ -2223,7 +2485,7 @@ impl VibexWorkbench {
                                     .child(if team_only {
                                         "Team chat"
                                     } else {
-                                        "Agent Communication Hub"
+                                        "Agent Collaboration Hub"
                                     }),
                             )
                             .child(
@@ -2525,9 +2787,9 @@ impl VibexWorkbench {
                         )
                         .child(hub_text(
                             if team_only {
-                                "Only this project's linked agents join its Team chat. The full Agent Hub also adds eight working channels, search and live activity. Duplicate messages, wake budgets and consecutive agent messages remain bounded."
+                                "Only this project's linked agents join its Team chat. The full Agent Hub also adds working channels, search and live activity. Duplicate messages, wake budgets and consecutive agent messages remain bounded."
                             } else {
-                                "The configured primary agents become the hub roster. Team chat plus eight working channels are created, with notification defaults that limit waking. Duplicate messages, wake budgets and consecutive agent messages are bounded."
+                                "The configured primary agents become the hub roster. Team chat plus working channels are created, with relevance-based defaults that limit waking. Duplicate messages, wake budgets and consecutive agent messages are bounded."
                             },
                             cx,
                         ))

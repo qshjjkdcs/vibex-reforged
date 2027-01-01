@@ -37,7 +37,8 @@ const HUB_MAX_CHANNELS: usize = 128;
 const HUB_MAX_CHANNEL_NAME: usize = 80;
 const HUB_MAX_TOPIC: usize = 240;
 const HUB_MAX_TASK_REF: usize = 160;
-const HUB_DEFAULT_MEMBER_NOTIFY: &str = "mentions";
+const HUB_DEFAULT_MEMBER_NOTIFY: &str = "relevant";
+const HUB_TEAM_DEFAULT_MEMBER_NOTIFY: &str = "mentions";
 const HUB_DEFAULT_ROLES: [&str; 5] = [
     "chief-orchestrator",
     "chief-technical-advisor",
@@ -45,7 +46,7 @@ const HUB_DEFAULT_ROLES: [&str; 5] = [
     "visual-gui-testing-specialist",
     "routine-maintenance-specialist",
 ];
-const HUB_DEFAULT_CHANNELS: [(&str, &str); 8] = [
+const HUB_DEFAULT_CHANNELS: [(&str, &str); 11] = [
     ("General engineering", "General engineering discussion"),
     (
         "Architecture & system design",
@@ -66,6 +67,12 @@ const HUB_DEFAULT_CHANNELS: [(&str, &str); 8] = [
     ),
     ("Quality assurance", "Testing, review and release readiness"),
     ("Graphics & design", "Visual and interaction design"),
+    ("Code reviews", "Code reviews, independent verification and release readiness"),
+    ("Task coordination", "Coordinate tasks, ownership and interfaces"),
+    (
+        "Technical escalation",
+        "Escalate blockers and consequential technical decisions",
+    ),
 ];
 
 const HUB_SCHEMA_SQL: &str = r#"
@@ -274,6 +281,12 @@ pub struct HubAgent {
     pub full_access_pending: bool,
     pub mode_id: Option<String>,
     pub unread: u64,
+    /// Lifetime tokens reported by the connected runtime for this linked chat.
+    /// `None` means the runtime has not reported a total yet.
+    pub tokens_total: Option<u64>,
+    /// The latest reported context-window usage and capacity, when available.
+    pub context_used: Option<u64>,
+    pub context_limit: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,7 +294,7 @@ pub struct HubAgent {
 pub struct HubMember {
     pub role_id: String,
     pub name: String,
-    /// mentions, all, muted
+    /// relevant, mentions, all, muted
     pub notify: String,
     pub joined_at_ms: i64,
     pub last_read_seq: i64,
@@ -488,8 +501,10 @@ fn optional_text(value: Option<String>, what: &str, max: usize) -> VibexResult<O
 }
 
 fn validate_notify(value: &str) -> VibexResult<()> {
-    if !matches!(value, "mentions" | "all" | "muted") {
-        return Err(hub_invalid("Subscription mode must be mentions, all or muted."));
+    if !matches!(value, "relevant" | "mentions" | "all" | "muted") {
+        return Err(hub_invalid(
+            "Subscription mode must be relevant, mentions, all or muted.",
+        ));
     }
     Ok(())
 }
@@ -742,6 +757,23 @@ fn seed_hub_channels(
     now: i64,
 ) -> VibexResult<()> {
     for (name, topic) in HUB_DEFAULT_CHANNELS {
+        // Re-running discovery on an existing hub fills in newly introduced
+        // default rooms without duplicating or resurrecting user channels.
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(
+                     SELECT 1 FROM cryosphere_comm_channels_v1
+                     WHERE project_id = ?1 AND workspace_id = ?2
+                       AND name = ?3
+                 )",
+                params![project_id, workspace_id, name],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|_| hub_storage())?
+            != 0;
+        if exists {
+            continue;
+        }
         let id = format!("chan-{}", VibexSessionId::new().as_str());
         conn.execute(
             "INSERT INTO cryosphere_comm_channels_v1
@@ -808,10 +840,56 @@ fn seed_team_channel(
             "INSERT OR IGNORE INTO cryosphere_comm_members_v1
              (channel_id, role_id, notify, joined_at_ms, last_read_seq)
              VALUES (?1, ?2, ?3, ?4, 0)",
-            params![id, role_id, HUB_DEFAULT_MEMBER_NOTIFY, now],
+            params![id, role_id, HUB_TEAM_DEFAULT_MEMBER_NOTIFY, now],
         )
         .map_err(|_| hub_storage())?;
     }
+    Ok(())
+}
+
+/// One-time upgrade for hubs created before relevance-based working-channel
+/// routing existed. Team chat keeps its explicit-only default; existing
+/// public/private working-channel memberships adopt the new default once.
+fn backfill_relevant_working_memberships(
+    conn: &Connection,
+    project_id: &str,
+    workspace_id: &str,
+) -> VibexResult<()> {
+    let already: bool = conn
+        .query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM cryosphere_comm_events_v1
+                 WHERE project_id = ?1 AND workspace_id = ?2
+                   AND kind = 'relevance_defaults'
+             )",
+            params![project_id, workspace_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(|_| hub_storage())?
+        != 0;
+    if already {
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE cryosphere_comm_members_v1 SET notify = 'relevant'
+         WHERE notify = 'mentions'
+           AND channel_id IN (
+               SELECT id FROM cryosphere_comm_channels_v1
+               WHERE project_id = ?1 AND workspace_id = ?2
+                 AND kind NOT IN ('team', 'direct')
+           )",
+        params![project_id, workspace_id],
+    )
+    .map_err(|_| hub_storage())?;
+    log_hub_event(
+        conn,
+        project_id,
+        workspace_id,
+        None,
+        "relevance_defaults",
+        "system",
+        "Enabled relevance-based routing for existing working-channel memberships.",
+    );
     Ok(())
 }
 
@@ -1006,6 +1084,50 @@ fn hub_delivery_views(
     Ok(deliveries)
 }
 
+fn hub_usage_summary(
+    conn: &DbConnection,
+    session_id: &VibexSessionId,
+) -> VibexResult<(Option<u64>, Option<u64>, Option<u64>)> {
+    let session = session_id.as_str();
+    let total = conn
+        .query_row(
+            "SELECT CASE WHEN COUNT(total_delta) > 0
+                         THEN COALESCE(SUM(total_delta), 0) ELSE NULL END
+             FROM agent_turn_usage_facts WHERE session_id = ?1",
+            [session],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .optional()
+        .map_err(|_| hub_storage())?
+        .flatten()
+        .and_then(|value| u64::try_from(value).ok());
+    let (context_used, context_limit) = conn
+        .query_row(
+            "SELECT context_window_used_tokens, context_window_size_tokens
+             FROM agent_turn_usage_facts
+             WHERE session_id = ?1
+               AND (context_window_used_tokens IS NOT NULL
+                    OR context_window_size_tokens IS NOT NULL)
+             ORDER BY dispatched_at_ms DESC
+             LIMIT 1",
+            [session],
+            |row| {
+                Ok((
+                    row.get::<_, Option<i64>>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|_| hub_storage())?
+        .unwrap_or((None, None));
+    Ok((
+        total,
+        context_used.and_then(|value| u64::try_from(value).ok()),
+        context_limit.and_then(|value| u64::try_from(value).ok()),
+    ))
+}
+
 fn build_hub_agents(
     conn: &DbConnection,
     book: &WorkforceBook,
@@ -1039,6 +1161,9 @@ fn build_hub_agents(
                 full_access_pending: false,
                 mode_id: None,
                 unread: unread.get(role_id).copied().unwrap_or(0),
+                tokens_total: None,
+                context_used: None,
+                context_limit: None,
             });
             return Ok(());
         };
@@ -1047,6 +1172,10 @@ fn build_hub_agents(
         let session_id = live_agent
             .and_then(|live| live.session_id.clone())
             .or_else(|| agent.session_id.clone());
+        let (tokens_total, context_used, context_limit) = match &session_id {
+            Some(session_id) => hub_usage_summary(conn, session_id)?,
+            None => (None, None, None),
+        };
         let (mode_id, full_access, full_access_pending) = if let Some(session_id) = &session_id {
             let state = AgentSessionRuntimeRepository::get_runtime_state(conn, session_id)
                 .map_err(|_| hub_storage())?;
@@ -1090,6 +1219,9 @@ fn build_hub_agents(
             full_access_pending,
             mode_id,
             unread: unread.get(role_id).copied().unwrap_or(0),
+            tokens_total,
+            context_used,
+            context_limit,
         });
         Ok(())
     };
@@ -1312,7 +1444,7 @@ impl VibexUseService {
                 let conn = self.open()?;
                 ensure_hub_tables(&conn)?;
                 let roster = hub_roles(&conn, project_id, workspace_id)?;
-                seed_team_channel(
+                seed_hub_channels(
                     &conn,
                     project_id,
                     workspace_id,
@@ -1327,7 +1459,7 @@ impl VibexUseService {
                 let conn = self.open()?;
                 ensure_hub_tables(&conn)?;
                 let roster = hub_roles(&conn, project_id, workspace_id)?;
-                seed_team_channel(
+                seed_hub_channels(
                     &conn,
                     project_id,
                     workspace_id,
@@ -1486,6 +1618,14 @@ impl VibexUseService {
         let conn = self.open()?;
         posting::reconcile_hub_deliveries(&conn, project_id, workspace_id)?;
         let roster = hub_roles(&conn, project_id, workspace_id)?;
+        seed_hub_channels(
+            &conn,
+            project_id,
+            workspace_id,
+            &roster,
+            unix_timestamp_ms(),
+        )?;
+        backfill_relevant_working_memberships(&conn, project_id, workspace_id)?;
         let names: BTreeMap<String, String> = book
             .agents
             .iter()

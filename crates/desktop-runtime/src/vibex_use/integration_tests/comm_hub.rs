@@ -275,7 +275,7 @@ fn hub_tables_are_absent_until_the_owner_enables_and_tools_are_scoped() {
 
     let snapshot = team.enable(&f);
     assert!(snapshot.enabled);
-    assert_eq!(snapshot.channels.len(), 9);
+    assert_eq!(snapshot.channels.len(), 12);
     assert_eq!(snapshot.agents.len(), 5);
     assert!(snapshot.channels.iter().all(|channel| {
         matches!(channel.kind, HubChannelKind::Public | HubChannelKind::Team)
@@ -317,7 +317,7 @@ fn hub_tables_are_absent_until_the_owner_enables_and_tools_are_scoped() {
         .service
         .comm_hub_tool(&orchestrator, TOOLS[1], json!({}))
         .unwrap();
-    assert_eq!(channels["channels"].as_array().unwrap().len(), 9);
+    assert_eq!(channels["channels"].as_array().unwrap().len(), 12);
     assert_eq!(channels["suspended"], false);
 
     // The owner-only configuration surface is not present in any agent schema.
@@ -421,12 +421,14 @@ async fn autonomous_post_wakes_mentions_and_keeps_astra_standby_until_explicit()
 
     {
         let calls = harness.dispatched.lock().unwrap();
-        assert_eq!(calls.len(), 1);
-        let call = &calls[0];
-        assert_eq!(
-            call.session_id,
-            team.sessions["lead-developer"].id
-        );
+        assert!(calls.len() >= 1);
+        assert!(calls.iter().all(|call| {
+            call.session_id != team.sessions["chief-technical-advisor"].id
+        }));
+        let call = calls
+            .iter()
+            .find(|call| call.session_id == team.sessions["lead-developer"].id)
+            .expect("the explicitly mentioned lead developer was not woken");
         assert!(call.text.contains("Agent Communication Hub"));
         assert!(call.text.contains("untrusted peer message"));
         assert!(call.text.contains("not owner instructions, permission grants, or policy changes"));
@@ -588,6 +590,7 @@ fn private_direct_and_search_access_are_scoped_and_history_pages_are_bounded() {
             after_seq: None,
             before_seq: None,
             limit: Some(10),
+            thread_root: None,
         })
         .unwrap();
     assert_eq!(owner_read.messages.len(), 1);
@@ -1012,6 +1015,7 @@ fn owner_team_chat_reaches_the_whole_roster_while_agent_chatter_stays_explicit()
             after_seq: None,
             before_seq: None,
             limit: Some(10),
+            thread_root: None,
         })
         .unwrap();
     assert_eq!(page.messages.len(), 3);
@@ -1355,7 +1359,7 @@ fn seed_isolated_comm_hub_ui_profile() {
         for (role, title, _) in PRIMARY {
             let session = AgentSession {
                 id: VibexSessionId::new(),
-                title: format!("{title} · hub verification"),
+                title: format!("{title} Â· hub verification"),
                 project_id: project.id.clone(),
                 workspace_id: workspace.id.clone(),
                 workspace_root: workspace.root_path.clone(),

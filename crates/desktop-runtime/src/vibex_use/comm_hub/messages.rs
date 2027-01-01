@@ -86,6 +86,11 @@ pub struct HubReadRequest {
     pub before_seq: Option<i64>,
     #[serde(default)]
     pub limit: Option<u32>,
+    /// Read one discussion thread: the message named here plus every reply
+    /// beneath it, in chronological order. Sequence cursors do not apply to a
+    /// thread read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_root: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -511,7 +516,52 @@ pub(crate) fn read_hub_channel_messages(
     let query_limit = i64::from(limit) + 1;
     let mut rows: Vec<MessageRow>;
     let descending;
-    if let Some(before) = request.before_seq {
+    if let Some(root) = request.thread_root.as_deref() {
+        if request.after_seq.is_some() || request.before_seq.is_some() {
+            return Err(hub_invalid("Thread views do not accept message sequence cursors."));
+        }
+        if root.trim().is_empty() || root.len() > 200 {
+            return Err(hub_invalid("A valid thread root message id is required."));
+        }
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(
+                     SELECT 1 FROM cryosphere_comm_messages_v1
+                     WHERE channel_id = ?1 AND id = ?2
+                 )",
+                params![request.channel, root],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|_| hub_storage())?
+            != 0;
+        if !exists {
+            return Err(hub_invalid("The thread root is not in this channel."));
+        }
+        descending = false;
+        let sql = format!(
+            "WITH RECURSIVE hub_thread(id) AS (
+                 SELECT id FROM cryosphere_comm_messages_v1
+                 WHERE channel_id = ?1 AND id = ?2
+                 UNION ALL
+                 SELECT reply.id FROM cryosphere_comm_messages_v1 reply
+                 JOIN hub_thread parent ON reply.reply_to = parent.id
+                 WHERE reply.channel_id = ?1
+             )
+             {HUB_MESSAGE_SELECT}
+             WHERE m.channel_id = ?1 AND m.id IN (SELECT id FROM hub_thread)
+             ORDER BY m.seq ASC LIMIT ?3"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(|_| hub_storage())?;
+        let mapped = stmt
+            .query_map(
+                params![request.channel, root, query_limit],
+                read_message_row,
+            )
+            .map_err(|_| hub_storage())?;
+        rows = mapped
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| hub_storage())?;
+    } else if let Some(before) = request.before_seq {
         descending = true;
         let sql = format!(
             "{HUB_MESSAGE_SELECT} WHERE m.channel_id = ?1 AND m.seq < ?2
@@ -578,6 +628,7 @@ pub(crate) fn read_hub_channel_messages(
         messages.push(row.into_message()?);
     }
     if let Some(actor) = actor
+        && request.thread_root.is_none()
         && request.after_seq.is_none()
         && request.before_seq.is_none()
         && let Some(last) = messages.last()
