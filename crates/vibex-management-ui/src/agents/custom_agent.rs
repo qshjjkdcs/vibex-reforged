@@ -34,9 +34,9 @@ pub fn render_custom_agent_editor(
     let id_field = form_field_block(
         locale.tr("Agent ID", "Agent ID", "Agent ID"),
         Some(locale.tr(
-            "Lowercase kebab-case identifier, e.g. my-acp-agent",
-            "小写短横线标识，例如 my-acp-agent",
-            "小寫連字號識別碼，例如 my-acp-agent",
+            "Lowercase kebab-case identifier used in settings and messages",
+            "用于设置和消息的小写短横线标识",
+            "用於設定與訊息的小寫連字號識別碼",
         )),
         text_field(
             id_sig,
@@ -53,7 +53,11 @@ pub fn render_custom_agent_editor(
 
     let label_field = form_field_block(
         locale.tr("Display name", "显示名称", "顯示名稱"),
-        None,
+        Some(locale.tr(
+            "Shown in chat and Agent lists",
+            "显示在聊天和 Agent 列表中",
+            "顯示在聊天與 Agent 清單中",
+        )),
         text_field(
             label_sig,
             locale.tr("My ACP Agent", "我的 ACP Agent", "我的 ACP Agent"),
@@ -90,9 +94,9 @@ pub fn render_custom_agent_editor(
     let cmd_field = form_field_block(
         locale.tr("ACP command", "ACP 命令", "ACP 指令"),
         Some(locale.tr(
-            "Executable path or command name on PATH",
-            "可执行文件路径或 PATH 中的命令名",
-            "可執行檔路徑或 PATH 中的指令名稱",
+            "Program to start: a command on PATH or a full path to an executable",
+            "要启动的程序：PATH 中的命令名或可执行文件的完整路径",
+            "要啟動的程式：PATH 中的指令名稱或可執行檔的完整路徑",
         )),
         text_field(cmd_sig, "npx", true, false, true, None, theme, move |v| {
             cmd_sig.set(v)
@@ -103,9 +107,9 @@ pub fn render_custom_agent_editor(
     let args_field = form_field_block(
         locale.tr("Arguments", "命令参数", "指令參數"),
         Some(locale.tr(
-            "Space-separated command arguments (optional)",
-            "空格分隔的启动参数（可选）",
-            "以空白分隔的啟動參數（選填）",
+            "Extra startup options, separated by spaces (optional)",
+            "以空格分隔的额外启动选项（可选）",
+            "以空白分隔的額外啟動選項（選填）",
         )),
         text_field(
             args_sig,
@@ -123,9 +127,9 @@ pub fn render_custom_agent_editor(
     let env_field = form_field_block(
         locale.tr("Environment variables", "环境变量", "環境變數"),
         Some(locale.tr(
-            "One KEY=value pair per line (optional)",
-            "每行一个 KEY=value 键值对（可选）",
-            "每行一個 KEY=value 鍵值對（選填）",
+            "Extra environment values, one KEY=value per line (optional)",
+            "额外环境变量，每行一个 KEY=value（可选）",
+            "額外環境變數，每行一個 KEY=value（選填）",
         )),
         multiline_field(
             env_sig,
@@ -178,6 +182,38 @@ pub fn render_custom_agent_editor(
         ))
         .into_element();
 
+    let identity_heading = form_section_heading(
+        locale.tr(
+            "1 · Identify the Agent",
+            "1 · 识别这个 Agent",
+            "1 · 識別這個 Agent",
+        ),
+        locale.tr(
+            "Shown in chat and Agent lists. Saved with this profile.",
+            "显示在聊天和 Agent 列表中，并随此配置保存。",
+            "顯示在聊天與 Agent 清單中，並隨此設定儲存。",
+        ),
+        theme,
+    );
+    let launch_heading = form_section_heading(
+        locale.tr(
+            "2 · How Vibex launches it",
+            "2 · Vibex 如何启动它",
+            "2 · Vibex 如何啟動它",
+        ),
+        locale.tr(
+            "Vibex starts this command for a chat and talks to it over ACP on standard input and output.",
+            "Vibex 会在聊天时启动此命令，并通过标准输入输出以 ACP 协议与它通信。",
+            "Vibex 會在聊天時啟動此指令，並透過標準輸入輸出以 ACP 協定與它通訊。",
+        ),
+        theme,
+    );
+    let divider = view()
+        .w_full()
+        .h(px(1.0))
+        .bg(theme.divider_border)
+        .into_element();
+
     let card = section_card(
         Some(locale.tr("Add custom ACP Agent", "添加自定义 ACP Agent", "新增自訂 ACP Agent")),
         Some(locale.tr(
@@ -192,9 +228,12 @@ pub fn render_custom_agent_editor(
                 .p(px(12.0))
                 .flex_col()
                 .gap(px(14.0))
+                .child(identity_heading)
                 .child(id_field)
                 .child(label_field)
                 .child(desc_field)
+                .child(divider)
+                .child(launch_heading)
                 .child(cmd_field)
                 .child(args_field)
                 .child(env_field)
@@ -234,4 +273,23 @@ fn form_field_block(label: &str, hint: Option<&str>, control: AnyElement, theme:
         .gap(px(6.0))
         .child(header)
         .child(control)
+}
+
+fn form_section_heading(title: &str, hint: &str, theme: NshTheme) -> AnyElement {
+    view()
+        .w_full()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            text(title.to_string())
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.fg),
+        )
+        .child(
+            text(hint.to_string())
+                .text_size(px(11.5))
+                .text_color(theme.fg_muted),
+        )
+        .into_element()
 }

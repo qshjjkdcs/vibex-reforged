@@ -61,6 +61,17 @@ pub mod ui_sandbox;
 mod usage;
 mod vibex_use;
 pub use vibex_use::agent_threads::ThreadAction;
+pub use vibex_use::{adaptive, compatibility};
+pub use vibex_use::group_chat::{
+    GroupOutcomeStatus, GroupRecipient, GroupRecipientOutcome, GroupSendRequest, GroupSendResult,
+};
+pub use vibex_use::hierarchy::{
+    AgentAvailability, AgentLimits, AgentPermissions, FallbackAction, FallbackPolicy,
+    HierarchyAction, HierarchyAuditEntry, HierarchyHistoryEntry, HierarchyLiveAgent,
+    HierarchyPreset, RoleKind, SwitchPolicy, WorkforceAgent, WorkforceBook, WorkforceDraft,
+    WorkforceSettings, WorkforceValidation,
+};
+pub use vibex_use::inbox::{CryosphereInbox, CryosphereInboxItem};
 /// Read-only view data used by the native thread panel.
 pub mod thread_view {
     pub use vibex_db::agent_threads::{Delivery, Ledger, Limits, Status, Thread};
@@ -5992,6 +6003,7 @@ impl DesktopRuntime {
             sidebar_organization.clone(),
             1,
         );
+        let _ = vibex_use.adaptive_selection.set(Arc::downgrade(&runtime_selection));
         vibex_use.set_home_dir(config.home_dir.clone());
         manager.install_vibex_use_host(
             &(vibex_use.clone() as Arc<dyn vibex_core::VibexUseToolHost>),
@@ -7375,6 +7387,9 @@ impl DesktopRuntime {
                 );
                 return;
             }
+            if let Err(error) = vibex_use.recover_adaptive() {
+                tracing::warn!(target:"vibex_desktop",error_code=%error.code,"Adaptive review recovery failed");
+            }
             if let Err(error) = vibex_use.recover_threads(){
                 tracing::warn!(target:"vibex_desktop",error_code=%error.code,"Agent Threads reconciliation failed");
             }
@@ -8510,6 +8525,33 @@ impl DesktopRuntime {
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
+            }
+        }));
+        let mut notifications = self.agent.manager.subscribe_notifications();
+        let mut changes = self.agent.runtime_selection.subscribe();
+        let adaptive = self.vibex_use.clone();
+        tasks.push(tokio::spawn(async move {
+            loop {
+                let (id, finished_turn) = tokio::select! {
+                    // Only the runtime's explicit completion notification is a
+                    // finished turn. Idle session snapshots also describe
+                    // creation, startup, cancellation and manual changes.
+                    notification = notifications.recv() => match notification {
+                        Ok(intent) if matches!(
+                            intent.kind,
+                            vibex_core::AgentNotificationKind::TurnCompleted
+                        ) => (intent.session_id, true),
+                        Ok(_) => continue,
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    },
+                    event = changes.recv() => match event {
+                        Ok(event) => (event.session_id,false),
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    },
+                };
+                adaptive.adaptive_checkpoint(&id,finished_turn).await;
             }
         }));
         let mut selection_events = self.agent.runtime_selection.subscribe();

@@ -1310,6 +1310,15 @@ impl VibexWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.group.open && self.threads_available() && theme::cryosphere(cx.theme().is_dark()) {
+            return self.group_panel(cx);
+        }
+        if self.models.open && self.threads_available() && theme::cryosphere(cx.theme().is_dark()) {
+            return self.model_panel(cx);
+        }
+        if self.hierarchy.open && self.threads_available() && theme::cryosphere(cx.theme().is_dark()) {
+            return self.hierarchy_panel(cx);
+        }
         if self.threads.open && self.threads_available() && theme::cryosphere(cx.theme().is_dark())
         {
             return self.thread_panel(column_width, cx);

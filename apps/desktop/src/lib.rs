@@ -137,7 +137,9 @@ pub fn is_safe_mode() -> bool {
 /// three names match the channel packaging configs (`productName`), which
 /// `scripts/check-release.mjs` pins.
 pub fn application_display_name(application_id: &str) -> &'static str {
-    if application_id == vibex_desktop_runtime::STABLE_DESKTOP_APP_ID {
+    if assets::cryosphere_preview() {
+        "Cryosphere Preview"
+    } else if application_id == vibex_desktop_runtime::STABLE_DESKTOP_APP_ID {
         "Vibex"
     } else if application_id == vibex_desktop_runtime::RC_APP_ID {
         "Vibex RC"

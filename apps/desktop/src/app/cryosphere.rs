@@ -21,6 +21,8 @@ pub(super) struct HomeState {
     page: usize,
     sample: Option<Sample>,
     monitor: Option<Task<()>>,
+    inbox: Option<vibex_desktop_runtime::CryosphereInbox>,
+    inbox_monitor: Option<Task<()>>,
 }
 #[derive(Clone, Copy)]
 struct Sample {
@@ -127,6 +129,8 @@ impl VibexWorkbench {
                                 this.new_session_open
                                     && !this.new_session_expanded
                                     && !this.threads.open
+                                    && !this.models.open
+                                    && !this.group.open
                                     && theme::cryosphere(cx.theme().is_dark()),
                                 !crate::motion::window_is_inactive(),
                             )
@@ -263,6 +267,159 @@ impl VibexWorkbench {
             .child(controls)
             .into_any_element()
     }
+    /// The owner inbox shown on Home: pending approvals and agent questions
+    /// first, then the latest completed message from each chat. Every row opens
+    /// its source chat, so nothing needs hunting through several pages.
+    fn home_inbox(
+        &self,
+        inbox: &vibex_desktop_runtime::CryosphereInbox,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let mut panel = plate(cx).gap_2().child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap_2()
+                .child(div().text_sm().font_semibold().child("Agent inbox"))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Pending requests and the latest message from every chat."),
+                ),
+        );
+        if inbox.requests.is_empty() {
+            panel = panel.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("No pending permission requests or agent questions."),
+            );
+        } else {
+            panel = panel.child(
+                div()
+                    .pt_1()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(theme.warning)
+                    .child(format!(
+                        "Needs your attention · {} pending",
+                        inbox.requests.len()
+                    )),
+            );
+            for (index, item) in inbox.requests.iter().take(8).enumerate() {
+                panel = panel.child(self.home_inbox_row(index, item, true, cx));
+            }
+        }
+        if !inbox.messages.is_empty() {
+            panel = panel.child(
+                div()
+                    .pt_2()
+                    .text_xs()
+                    .font_semibold()
+                    .child("Latest agent messages"),
+            );
+            for (index, item) in inbox.messages.iter().take(6).enumerate() {
+                panel = panel.child(self.home_inbox_row(index, item, false, cx));
+            }
+        }
+        panel.into_any_element()
+    }
+
+    fn home_inbox_row(
+        &self,
+        index: usize,
+        item: &vibex_desktop_runtime::CryosphereInboxItem,
+        is_request: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let agent = vibex_core::AgentId::parse(item.agent_id.clone())
+            .ok()
+            .map(|id| runtime_agent_label(&self.agent_snapshots, &id).to_string())
+            .unwrap_or_else(|| item.agent_id.clone());
+        let open_id = item.session_id.clone();
+        let key = if is_request { "request" } else { "message" };
+        let body = if is_request {
+            format!("{} — {}", item.title, item.detail)
+        } else {
+            item.detail.clone()
+        };
+        Button::new(format!("cryosphere-inbox-{key}-{index}"))
+            .ghost()
+            .w_full()
+            .px_2()
+            .py_1()
+            .tooltip("Open this chat")
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(2.0))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap_2()
+                            .when(is_request, |row| {
+                                row.child(
+                                    div()
+                                        .flex_none()
+                                        .rounded_full()
+                                        .px_2()
+                                        .text_xs()
+                                        .text_color(theme.warning)
+                                        .bg(theme.warning.opacity(0.12))
+                                        .child(if item.kind == "permission" {
+                                            "Approval"
+                                        } else {
+                                            "Question"
+                                        }),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .child(if is_request {
+                                        item.session_title.clone()
+                                    } else {
+                                        format!("{} · {}", item.title, agent)
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(time(item.at_ms)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(body),
+                    ),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Ok(id) = vibex_core::VibexSessionId::parse(open_id.clone()) {
+                    this.select_session(id, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
     fn home_computer(&self, cx: &App) -> AnyElement {
         let mut panel = plate(cx)
             .gap_2()
@@ -361,11 +518,39 @@ impl VibexWorkbench {
     }
 
     pub(super) fn cryosphere_activity(
-        &self,
+        &mut self,
         width: f32,
         selector: Option<AnyElement>,
         cx: &Context<Self>,
     ) -> AnyElement {
+        // One small background reader keeps the owner inbox current on Home:
+        // pending permission cards and agent questions from every chat plus the
+        // latest completed report of each chat. It stops when the entity goes
+        // away and re-reads every four seconds; the query is read-only and
+        // bounded, so it cannot grow with the history.
+        if self.home.inbox_monitor.is_none()
+            && let Some(runtime) = self.local_authority()
+        {
+            self.home.inbox_monitor = Some(cx.spawn(
+                async move |weak: WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+                    loop {
+                        let inbox = runtime.vibex_use().cryosphere_inbox();
+                        if weak
+                            .update(cx, |this, cx| {
+                                this.home.inbox = inbox.ok();
+                                cx.notify()
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(4))
+                            .await;
+                    }
+                },
+            ));
+        }
         let theme = cx.theme();
         let prefs = &self.ui_state.appearance.cryosphere_home;
         let compact = prefs.compact;
@@ -409,6 +594,10 @@ impl VibexWorkbench {
         });
         let workspace = selected.map(|(_, w)| w.id.clone());
         let working = rows.iter().filter(|r| r.working()).count();
+        let model_requests = rows
+            .iter()
+            .filter(|r| self.models.book.pending(&r.session.id).is_some())
+            .count();
         let needs = rows.iter().filter(|r| r.matches(Section::Waiting)).count();
         let issues = rows.iter().filter(|r| r.problem()).count();
         let notes = if self.threads_available() && self.threads.ledger.enabled {
@@ -448,7 +637,7 @@ impl VibexWorkbench {
             "Reconnect to see the latest updates."
         } else if !loaded {
             "Loading your conversations…"
-        } else if needs + notes > 0 {
+        } else if needs + notes + model_requests > 0 {
             "You have requests to review. Select Needs review to see them."
         } else if issues > 0 {
             "Open Problems to see what stopped."
@@ -487,8 +676,33 @@ impl VibexWorkbench {
                     })
                     .child(if online { "Connected" } else { "Not connected" }),
             )
+            .when(self.threads_available(), |bar| {
+                bar.child(
+                    Button::new("cryo-models")
+                        .small()
+                        .ghost()
+                        .label(if model_requests > 0 {
+                            format!("Models · {model_requests} to review")
+                        } else {
+                            "Models & reasoning".into()
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.open_models(None, cx))),
+                )
+            })
+            .when(self.threads_available(), |bar| {
+                bar.child(
+                    Button::new("cryo-hierarchy")
+                        .small()
+                        .ghost()
+                        .label("Agent Hierarchy")
+                        .on_click(cx.listener(|this, _, window, cx| this.open_hierarchy(window, cx))),
+                )
+            })
             .child(self.home_button("cryo-layout", "Customize", Section::Layout, cx));
         page = page.child(controls);
+        if let Some(inbox) = self.home.inbox.clone() {
+            page = page.child(self.home_inbox(&inbox, cx));
+        }
         if view == Section::Layout {
             page = page.child(self.home_tools(cx));
         }
@@ -541,7 +755,7 @@ impl VibexWorkbench {
             .min_w_0()
             .p_4()
             .gap_1()
-            .when(!compact, |e| e.py_5())
+            .when(!compact, |e| e.py_5().min_h(px(118.)).justify_center())
             .child(title)
             .child(
                 div()
@@ -585,7 +799,7 @@ impl VibexWorkbench {
                 "cryo-needs",
                 "icons/vibex/shield-alert.svg",
                 "Needs review",
-                (needs + notes).to_string(),
+                (needs + notes + model_requests).to_string(),
                 Section::Waiting,
                 "See agent questions, permission requests and messages to review.",
             ),
@@ -604,7 +818,7 @@ impl VibexWorkbench {
                 let mut strip = h_flex().w_full().gap_2();
                 for (id, icon, name, count, mode, help) in group.iter().cloned() {
                     let tint = match mode {
-                        Section::Waiting if needs + notes > 0 => theme.warning,
+                        Section::Waiting if needs + notes + model_requests > 0 => theme.warning,
                         Section::Problems if issues > 0 => theme.danger,
                         _ => theme.primary,
                     };
@@ -623,7 +837,7 @@ impl VibexWorkbench {
                                 .items_center()
                                 .gap_2()
                                 .child(sidebar_icon(icon).text_color(tint))
-                                .child(div().text_lg().font_semibold().child(number)),
+                                .child(div().text_xl().font_semibold().child(number)),
                         )
                         .child(
                             div()
@@ -673,17 +887,81 @@ impl VibexWorkbench {
                 .child(self.home_button("cryo-review", "Requests", Section::Waiting, cx))
                 .child(self.home_button("cryo-errors", "Problems", Section::Problems, cx));
         }
+        let hub = self.forge_hub_view.read(cx);
+        let cached = workspace.is_some()
+            && hub.current_workspace_id() == workspace
+            && !hub.is_loading()
+            && online;
+        let checks = if cached {
+            hub.cached_ci_runs()
+                .iter()
+                .filter(|r| {
+                    context
+                        .is_none_or(|ctx| ctx.branch.as_ref().is_none_or(|b| *b == r.head_branch))
+                })
+                .max_by_key(|r| r.updated_at_ms)
+                .map(|r| match r.status {
+                    vibex_core::CheckRollupState::Passing => "Checks passed",
+                    vibex_core::CheckRollupState::Failing => "Checks failed",
+                    vibex_core::CheckRollupState::Pending => "Checks running",
+                    vibex_core::CheckRollupState::Cancelled => "Checks cancelled",
+                    _ => "Checks",
+                })
+                .unwrap_or("Checks")
+        } else {
+            "Checks"
+        };
+        let reviews = if cached && !hub.cached_prs().is_empty() {
+            let pending = hub
+                .cached_prs()
+                .iter()
+                .filter(|p| {
+                    p.state == vibex_core::ChangeRequestState::Open
+                        && p.review_decision
+                            .as_deref()
+                            .is_some_and(|d| d.eq_ignore_ascii_case("review_required"))
+                })
+                .count();
+            if pending > 0 {
+                format!("Reviews · {pending}")
+            } else {
+                "Code reviews".into()
+            }
+        } else {
+            "Code reviews".into()
+        };
+        let ci_workspace = workspace.clone();
         nav = nav
             .child(div().flex_1())
+            .child(
+                Button::new("cryo-ci")
+                    .small()
+                    .ghost()
+                    .label(checks)
+                    .tooltip("See repository checks and their results in Repo Hub")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_forge_hub(ci_workspace.clone(), None, false, cx);
+                        this.forge_hub_view.update(cx, |hub, cx| {
+                            hub.activate_tab(ci_workspace.clone(), vibex_ui::RepoHubTab::CiRuns, cx)
+                        });
+                    })),
+            )
             .child(
                 Button::new("cryo-repo")
                     .small()
                     .ghost()
                     .icon(sidebar_icon("icons/vibex/git-branch.svg"))
-                    .label("Code reviews")
+                    .label(reviews)
                     .tooltip("Open Repo Hub to inspect pull requests and checks")
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_forge_hub(workspace.clone(), None, false, cx)
+                        this.open_forge_hub(workspace.clone(), None, false, cx);
+                        this.forge_hub_view.update(cx, |hub, cx| {
+                            hub.activate_tab(
+                                workspace.clone(),
+                                vibex_ui::RepoHubTab::ChangeRequests,
+                                cx,
+                            )
+                        });
                     })),
             )
             .child(
@@ -782,12 +1060,47 @@ impl VibexWorkbench {
                 cx,
             ));
         }
+        if view == Section::Waiting && model_requests > 0 {
+            panel = panel.child(
+                Button::new("review-models")
+                    .small()
+                    .label(format!("Review model changes ({model_requests})"))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_models(None, cx))),
+            );
+        }
+        if view == Section::Journal {
+            for event in self
+                .models
+                .book
+                .events
+                .iter()
+                .rev()
+                .filter(|event| rows.iter().any(|r| r.session.id == event.session))
+                .take(2)
+            {
+                let id = event.session.clone();
+                panel = panel.child(
+                    Button::new(format!("home-{}", event.id))
+                        .small()
+                        .ghost()
+                        .label(format!(
+                            "{} · {} · {}",
+                            time(event.at),
+                            event.status,
+                            event.after
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_models(Some(id.clone()), cx)
+                        })),
+                );
+            }
+        }
         if rows.is_empty() {
             let empty = if !loaded || !online {
                 hint
             } else {
                 match view {
-                    Section::Waiting if notes > 0 => "No other requests.",
+                    Section::Waiting if notes + model_requests > 0 => "No other requests.",
                     Section::Waiting => "You’re all caught up.",
                     Section::Working => "No agents are working right now.",
                     Section::Plan => "When an agent shares a plan, its steps will appear here.",
@@ -869,7 +1182,7 @@ impl VibexWorkbench {
             }))
             .into_any_element()
     }
-    fn cryosphere_view(&self, id: &str) -> Option<&SessionView> {
+    pub(super) fn cryosphere_view(&self, id: &str) -> Option<&SessionView> {
         if self.view_session_id.as_ref().map(VibexSessionId::as_str) == Some(id) {
             Some(&self.view)
         } else {
@@ -896,7 +1209,7 @@ impl VibexWorkbench {
         &self,
         id: &str,
         focused: bool,
-        cx: &App,
+        cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let session = self.registered_session(id)?;
         let workspace = self.cryosphere_workspace(session);
@@ -956,7 +1269,24 @@ impl VibexWorkbench {
                                 .font_family(theme.mono_font_family.clone())
                                 .text_color(theme.muted_foreground)
                                 .child(workspace),
-                        ),
+                        )
+                        .when(self.threads_available(), |bar| {
+                            let session_id = session.id.clone();
+                            bar.child(
+                                Button::new(format!("pane-models-{id}"))
+                                    .small()
+                                    .ghost()
+                                    .label(if self.models.book.pending(&session_id).is_some() {
+                                        "Review model"
+                                    } else {
+                                        "Model"
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_new_session(None, window, cx);
+                                        this.open_models(Some(session_id.clone()), cx);
+                                    })),
+                            )
+                        }),
                 )
                 .when_some(goal, |pane, active| {
                     pane.child(
@@ -1007,6 +1337,15 @@ impl VibexWorkbench {
             .and_then(|r| r.effective.model_id())
         {
             identity.push_str(&format!(" · {model}"));
+            if let Some(effort) = view
+                .and_then(|v| v.runtime_selection.as_ref())
+                .and_then(|r| r.effective.reasoning_effort.as_deref())
+            {
+                identity.push_str(&format!(
+                    " · {}",
+                    vibex_desktop_runtime::adaptive::effort_label(effort)
+                ));
+            }
         }
         let mut detail = self.cryosphere_workspace(s);
         if let Some(n) = view
@@ -1130,7 +1469,25 @@ impl VibexWorkbench {
             .gap_1()
             .w_full()
             .flex_wrap()
-            .child(div().text_sm().font_semibold().child("New task"))
+            .child(div().text_sm().font_semibold().child("New chat"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Send to one agent"),
+            )
+            .when(self.threads_available(), |bar| {
+                bar.child(
+                    Button::new("cryo-group")
+                        .small()
+                        .ghost()
+                        .label("Group chat")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.group.open = true;
+                            cx.notify()
+                        })),
+                )
+            })
             .child(div().flex_1());
         if self.new_session_input.read(cx).value().is_empty()
             && self.new_session_input.read(cx).tokens().is_empty()

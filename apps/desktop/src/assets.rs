@@ -126,7 +126,18 @@ static APP_ICON: &[u8] = include_bytes!(concat!(
     "/assets/app-icons/icon.png"
 ));
 
+pub(crate) fn cryosphere_preview() -> bool {
+    cfg!(target_os = "windows") && std::env::current_exe().ok().is_some_and(|path| {
+        path.file_stem().is_some_and(|name| name.eq_ignore_ascii_case("Cryosphere"))
+    })
+}
 pub fn window_icon() -> Result<Arc<image::RgbaImage>, String> {
+    if cryosphere_preview() {
+        static ICON: OnceLock<Result<Arc<image::RgbaImage>,String>>=OnceLock::new();
+        return ICON.get_or_init(||image::load_from_memory_with_format(
+            include_bytes!("../assets/app-icons/cryosphere.png"),image::ImageFormat::Png)
+            .map(|image|Arc::new(image.into_rgba8())).map_err(|e|e.to_string())).clone();
+    }
     static WINDOW_ICON: OnceLock<Result<Arc<image::RgbaImage>, String>> = OnceLock::new();
 
     WINDOW_ICON

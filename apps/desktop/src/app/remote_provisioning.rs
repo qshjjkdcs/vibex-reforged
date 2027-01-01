@@ -3834,6 +3834,8 @@ impl VibexWorkbench {
         self.runtime_note = None;
         self.runtime = Some(runtime.clone());
         self.watch_agent_threads(runtime.vibex_use(),cx);
+        self.watch_models(runtime.vibex_use(), cx);
+        self.group = Default::default();
         runtime
             .vibex_use()
             .attach_plugin_tools(self.plugin_slots.host.tool_bridge.clone());

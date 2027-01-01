@@ -5641,6 +5641,8 @@ impl VibexWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.models.open = false;
+        self.group.open = false;
         let was_on_new_session_home = !self.bot_shell.bot_mode
             && self.ui_state.workbench.active_tab == "agent"
             && self.new_session_open;

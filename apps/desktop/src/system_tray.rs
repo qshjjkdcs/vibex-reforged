@@ -450,7 +450,10 @@ fn activate_existing_window(window_handle: AnyWindowHandle, cx: &mut App) -> boo
 }
 
 fn load_tray_icon() -> Result<Icon, String> {
-    let image = ImageReader::new(Cursor::new(TRAY_ICON_BYTES))
+    let bytes = if crate::assets::cryosphere_preview() {
+        &include_bytes!("../assets/app-icons/cryosphere.png")[..]
+    } else { TRAY_ICON_BYTES };
+    let image = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|error| format!("failed to detect Vibex tray icon format: {error}"))?
         .decode()

@@ -398,6 +398,9 @@ pub(in crate::app) use pane_and_workbench_types::*;
 mod composer_actions;
 mod composer_render;
 mod agent_threads;
+mod adaptive;
+mod group_chat;
+mod hierarchy;
 mod cryosphere;
 mod delegation_and_stall;
 mod helpers_layout_composer;
@@ -1659,6 +1662,12 @@ pub struct VibexWorkbench {
     sidebar_organization_task: Option<Task<()>>,
     session_group_presentation_task: Option<Task<()>>,
     threads: agent_threads::ThreadPanel,
+    models: adaptive::ModelPanel,
+    group: group_chat::Group,
+    group_input: Entity<TextareaState>,
+    hierarchy: hierarchy::HierarchyPanel,
+    hierarchy_input: Entity<TextareaState>,
+    hierarchy_preset: Entity<InputState>,
     home: cryosphere::HomeState,
     session_group_presentation_recovery_pending: bool,
     new_session_agent_drop_target: Option<NewSessionAgentDropTarget>,

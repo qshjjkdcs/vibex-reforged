@@ -11,6 +11,7 @@ use vibex_core::{
     PromptKind, PromptScopeKind, PromptStatus, ResourceAgentMatrixSourceKind,
     ResourceDiscoveryStatus, SkillScopeKind, SkillSourceKind, SkillStatus,
 };
+use vibex_desktop_model::ManagementSection;
 use vibex_nsh_ui::NshLocale;
 
 pub fn config_center_title(locale: NshLocale) -> &'static str {
@@ -22,11 +23,11 @@ pub fn nav_agents_label(_locale: NshLocale) -> &'static str {
 }
 
 pub fn nav_providers_label(_locale: NshLocale) -> &'static str {
-    "Provider"
+    "Providers"
 }
 
 pub fn nav_mcp_label(_locale: NshLocale) -> &'static str {
-    "MCP"
+    "MCP servers"
 }
 
 pub fn nav_skills_label(_locale: NshLocale) -> &'static str {
@@ -34,11 +35,56 @@ pub fn nav_skills_label(_locale: NshLocale) -> &'static str {
 }
 
 pub fn nav_prompts_label(_locale: NshLocale) -> &'static str {
-    "Prompt"
+    "Prompts"
 }
 
 pub fn nav_plugins_label(_locale: NshLocale) -> &'static str {
     "Plugins"
+}
+
+/// One plain-language line that explains what the active Config Center
+/// section is for. It sits under the top navigation, so a first-time reader
+/// can tell Agents (who does the work) apart from Providers (which model
+/// connection they use) and the tool sections at a glance.
+pub fn section_purpose(section: ManagementSection, locale: NshLocale) -> &'static str {
+    match section {
+        ManagementSection::Agents => locale.tr(
+            "Agents do the work. Add one, then choose its model, tools and permissions.",
+            "Agents 负责执行工作。添加一个后，再选择它的模型、工具和权限。",
+            "Agents 負責執行工作。新增一個後，再選擇它的模型、工具與權限。",
+        ),
+        ManagementSection::Providers => locale.tr(
+            "Providers are model connections: API keys, endpoints, relays and route groups.",
+            "Providers 是模型连接：API 密钥、接口地址、中继和路由组。",
+            "Providers 是模型連線：API 金鑰、端點、中繼與路由群組。",
+        ),
+        ManagementSection::Gateway => locale.tr(
+            "The Gateway exposes the models configured here to other apps and tools.",
+            "Gateway 将这里配置的模型提供给其他应用和工具使用。",
+            "Gateway 將這裡設定的模型提供給其他應用程式與工具使用。",
+        ),
+        ManagementSection::Plugins => locale.tr(
+            "Plugins add themes, panels, connectors and bundled tools to Vibex.",
+            "Plugins 为 Vibex 添加主题、面板、连接器和内置工具。",
+            "Plugins 為 Vibex 新增主題、面板、連接器與內建工具。",
+        ),
+        ManagementSection::Mcp => locale.tr(
+            "MCP servers give Agents extra tools through the Model Context Protocol.",
+            "MCP servers 通过 Model Context Protocol 为 Agents 提供额外工具。",
+            "MCP servers 透過 Model Context Protocol 為 Agents 提供額外工具。",
+        ),
+        ManagementSection::Skills => locale.tr(
+            "Skills are reusable instructions Agents load when a task matches.",
+            "Skills 是可复用的说明，Agents 会在任务匹配时加载。",
+            "Skills 是可重複使用的指示，Agents 會在任務符合時載入。",
+        ),
+        ManagementSection::PromptsHooks => locale.tr(
+            "Prompts are reusable instructions; hooks run when a chosen event happens.",
+            "Prompts 是可复用的指令；hooks 会在指定事件发生时运行。",
+            "Prompts 是可重複使用的指令；hooks 會在指定事件發生時執行。",
+        ),
+        _ => "",
+    }
 }
 
 pub fn plugins_section_title(locale: NshLocale) -> &'static str {

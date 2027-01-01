@@ -68,7 +68,7 @@ use crate::theme::{mix_hsla, with_alpha};
 
 const INSTANCE_SWITCHER_DROPDOWN_ID: &str = "settings-header-instance-switcher";
 
-const SETTINGS_HEADER_HEIGHT: f32 = 46.0;
+const SETTINGS_HEADER_HEIGHT: f32 = 56.0;
 const SETTINGS_NAVIGATION_WIDTH: f32 = 236.0;
 const SETTINGS_NAVIGATION_SEARCH_HEIGHT: f32 = 32.0;
 const SETTINGS_NAVIGATION_ROW_HEIGHT: f32 = 30.0;
@@ -111,6 +111,118 @@ fn section_icon(section: SettingsSection) -> ImageSrc {
         SettingsSection::Data => icons::hard_drive(),
         SettingsSection::Developer => icons::cpu(),
         SettingsSection::About => icons::info(),
+    }
+}
+
+/// One plain-language line under the breadcrumb so each Settings section says
+/// what it is responsible for before the reader scans its controls.
+fn section_description(section: SettingsSection, loc: SettingsLocale) -> &'static str {
+    match section {
+        SettingsSection::General => loc.tr(
+            "App behavior, startup, notifications, and network.",
+            "应用行为、启动、通知和网络。",
+            "應用程式行為、啟動、通知與網路。",
+        ),
+        SettingsSection::Appearance => loc.tr(
+            "Theme, color mode, wallpaper, and readability.",
+            "主题、颜色模式、壁纸和可读性。",
+            "主題、色彩模式、桌布與可讀性。",
+        ),
+        SettingsSection::Shortcuts => loc.tr(
+            "Keyboard shortcuts and how they are assigned.",
+            "键盘快捷键及其分配方式。",
+            "鍵盤快速鍵及其指派方式。",
+        ),
+        SettingsSection::Workbench => loc.tr(
+            "Workspace layout, panels, and defaults.",
+            "工作区布局、面板和默认设置。",
+            "工作區配置、面板與預設設定。",
+        ),
+        SettingsSection::Session => loc.tr(
+            "Defaults for new chats and agent behavior.",
+            "新聊天的默认设置和 Agent 行为。",
+            "新聊天的預設設定與 Agent 行為。",
+        ),
+        SettingsSection::Archived => loc.tr(
+            "Review or restore archived conversations and folders.",
+            "查看或恢复已归档的会话和文件夹。",
+            "檢視或還原已封存的會話與資料夾。",
+        ),
+        SettingsSection::Bot => loc.tr(
+            "Bot connections and group-room behavior.",
+            "Bot 连接和群组房间行为。",
+            "Bot 連線與群組房間行為。",
+        ),
+        SettingsSection::HelperAi => loc.tr(
+            "Model and behavior for quick writing helpers.",
+            "快捷写作助手的模型和行为。",
+            "快速寫作輔助工具的模型與行為。",
+        ),
+        SettingsSection::RepoHub => loc.tr(
+            "Repository checks, reviews, and Git integration.",
+            "仓库检查、评审和 Git 集成。",
+            "倉庫檢查、審查與 Git 整合。",
+        ),
+        SettingsSection::Terminal => loc.tr(
+            "Terminal shell, appearance, and safety.",
+            "终端 shell、外观和安全。",
+            "終端機 shell、外觀與安全。",
+        ),
+        SettingsSection::Browser => loc.tr(
+            "Embedded browser and browsing permissions.",
+            "内置浏览器和浏览权限。",
+            "內建瀏覽器與瀏覽權限。",
+        ),
+        SettingsSection::Computer => loc.tr(
+            "Desktop control setup and safety.",
+            "桌面控制设置和安全。",
+            "桌面控制設定與安全。",
+        ),
+        SettingsSection::Phone => loc.tr(
+            "Phone control and screen access.",
+            "手机控制和屏幕访问。",
+            "手機控制與螢幕存取。",
+        ),
+        SettingsSection::Speech => loc.tr(
+            "Voice input and transcription.",
+            "语音输入和转录。",
+            "語音輸入與轉錄。",
+        ),
+        SettingsSection::ComputeWorkers => loc.tr(
+            "Workers that run jobs outside the main process.",
+            "在主进程之外运行任务的计算节点。",
+            "在主程序之外執行任務的運算節點。",
+        ),
+        SettingsSection::Connections => loc.tr(
+            "Remote Vibex instances you can connect to.",
+            "可以连接的远端 Vibex 实例。",
+            "可以連線的遠端 Vibex 執行個體。",
+        ),
+        SettingsSection::OperatorAccess => loc.tr(
+            "External automation and control access.",
+            "外部自动化和控制访问。",
+            "外部自動化與控制存取。",
+        ),
+        SettingsSection::Channels => loc.tr(
+            "Chat channels that deliver messages to agents.",
+            "向 Agents 传递消息的聊天渠道。",
+            "向 Agents 傳遞訊息的聊天頻道。",
+        ),
+        SettingsSection::Data => loc.tr(
+            "Storage, backups, diagnostics, and cleanup.",
+            "存储、备份、诊断和清理。",
+            "儲存、備份、診斷與清理。",
+        ),
+        SettingsSection::Developer => loc.tr(
+            "Advanced switches for development and testing.",
+            "用于开发和测试的高级选项。",
+            "用於開發與測試的進階選項。",
+        ),
+        SettingsSection::About => loc.tr(
+            "Version, licenses, and update status.",
+            "版本、许可证和更新状态。",
+            "版本、授權與更新狀態。",
+        ),
     }
 }
 
@@ -828,38 +940,51 @@ pub fn SettingsRoot() -> impl IntoElement {
             .gap(px(12.0))
             .child(
                 view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.0))
+                    .flex_col()
+                    .gap(px(2.0))
                     .min_w(px(0.0))
                     .flex_1()
                     .child(
                         view()
                             .flex_row()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(10.0))
+                            .w_full()
                             .min_w(px(0.0))
                             .child(
-                                text(loc.tr("Settings", "设置", "設定"))
-                                    .text_size(px(13.5))
-                                    .text_color(theme.fg_muted)
-                                    .flex_shrink_0(),
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .min_w(px(0.0))
+                                    .child(
+                                        text(loc.tr("Settings", "设置", "設定"))
+                                            .text_size(px(13.5))
+                                            .text_color(theme.fg_muted)
+                                            .flex_shrink_0(),
+                                    )
+                                    .child(
+                                        svg(icons::chevron_right())
+                                            .size(px(13.0))
+                                            .flex_shrink_0()
+                                            .text_color(with_alpha(theme.fg_muted, 0.65)),
+                                    )
+                                    .child(
+                                        text(move || active_section_sig.get().label(loc))
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.fg)
+                                            .truncate(),
+                                    ),
                             )
-                            .child(
-                                svg(icons::chevron_right())
-                                    .size(px(13.0))
-                                    .flex_shrink_0()
-                                    .text_color(with_alpha(theme.fg_muted, 0.65)),
-                            )
-                            .child(
-                                text(move || active_section_sig.get().label(loc))
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.fg)
-                                    .truncate(),
-                            ),
+                            .child(header_instance_switcher),
                     )
-                    .child(header_instance_switcher),
+                    .child(
+                        text(move || section_description(active_section_sig.get(), loc))
+                            .text_size(px(11.0))
+                            .text_color(with_alpha(theme.fg_muted, 0.86))
+                            .truncate(),
+                    ),
             )
             .child(header_right);
 

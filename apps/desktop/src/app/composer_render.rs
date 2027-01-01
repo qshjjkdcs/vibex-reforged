@@ -136,6 +136,79 @@ impl VibexWorkbench {
             )
             .disabled(self.active_runtime_controls_pending());
 
+        // A dedicated permission-level control beside the model chip. The
+        // runtime option advertises the conversation modes it can run in; for
+        // Codex these are Read-only, Workspace access, Auto review and Full
+        // access. Auto review lets the agent run commands it judges safe
+        // without asking the owner, while risky commands still need approval.
+        // Clicking the button moves through the advertised levels through the
+        // same revision-checked runtime selection service as the model menu.
+        let permission_control = if projection.modes.is_empty() {
+            None
+        } else {
+            let current = desired
+                .mode_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .and_then(|id| projection.modes.iter().find(|mode| mode.value == id));
+            let current_label = current
+                .map(|mode| mode.label.clone())
+                .unwrap_or_else(|| "Agent default".to_string());
+            // Without an explicit mode the agent runs its own default. The
+            // first press offers Auto review when the runtime supports it,
+            // because letting safe commands run without a prompt is the usual
+            // reason to open this control. Later presses follow the option's
+            // declared order, so Full access is one more deliberate press away
+            // and never the first accidental one.
+            let next = match current {
+                Some(current) => {
+                    let index = projection
+                        .modes
+                        .iter()
+                        .position(|mode| mode.value == current.value)
+                        .unwrap_or(0);
+                    &projection.modes[(index + 1) % projection.modes.len()]
+                }
+                None => projection
+                    .modes
+                    .iter()
+                    .find(|mode| mode.value == "agent")
+                    .unwrap_or(&projection.modes[0]),
+            };
+            let next_label = next.label.clone();
+            let next_selection = next.selection.clone();
+            let tooltip = format!(
+                "Permission level for this chat: {current_label}. Click to switch to {next_label}. Levels come from the runtime: Read-only blocks edits and commands; Workspace access asks before risky commands; Auto review lets safe commands run without asking while risky commands still need approval; Full access runs without sandbox or approval."
+            );
+            Some(
+                Button::new("composer-permission-level")
+                    .xsmall()
+                    .ghost()
+                    .h(px(32.0))
+                    .px_2()
+                    .tooltip(tooltip)
+                    .disabled(self.active_runtime_controls_pending())
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(new_session_selector_icon(
+                                "icons/vibex/shield-alert.svg",
+                                theme::semantic_color("chart-4", cx.theme().is_dark()),
+                            ))
+                            .child(div().text_xs().child(format!("Permissions: {current_label}"))),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.choose_runtime_selection(
+                            ComposerTarget::Session,
+                            next_selection.clone(),
+                            window,
+                            cx,
+                        );
+                    }))
+                    .into_any_element(),
+            )
+        };
+
         let menu_agent_id = self
             .composer_runtime_menu_agent_id
             .clone()
@@ -448,7 +521,11 @@ impl VibexWorkbench {
             // 0.7.0 measures the trigger gap with `offset`; the anchor alone
             // picks the side. The legacy `top`/`bottom` inset would add to it.
             .offset(px(menu_placement.trigger_offset));
-        div().flex_none().child(popover).into_any_element()
+        let mut controls = h_flex().flex_none().items_center().gap_1().child(popover);
+        if let Some(permission) = permission_control {
+            controls = controls.child(permission);
+        }
+        controls.into_any_element()
     }
 
     /// The run-options column docked beside the cascade's model list.

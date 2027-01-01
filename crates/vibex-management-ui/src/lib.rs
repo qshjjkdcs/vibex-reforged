@@ -345,6 +345,13 @@ impl Component for ManagementRoot {
                 .min_h(px(0.0))
                 .min_w(px(0.0))
                 .child(view().w_full().bind_motion(&nav_motion).child(top_nav))
+                .child(
+                    view().w_full().px(px(20.0)).pb(px(2.0)).child(
+                        text(i18n::section_purpose(active_section, locale))
+                            .text_size(px(11.5))
+                            .text_color(theme.fg_muted),
+                    ),
+                )
                 .child(workspace);
 
             let container = apply_ui_font(
@@ -1309,11 +1316,11 @@ mod tests {
         assert!(nav_src.contains("theme.pill_track"));
         assert!(nav_src.contains("border_b_1()"));
         assert_eq!(i18n::nav_agents_label(NshLocale::ZhCn), "Agents");
-        assert_eq!(i18n::nav_providers_label(NshLocale::ZhCn), "Provider");
+        assert_eq!(i18n::nav_providers_label(NshLocale::ZhCn), "Providers");
         assert_eq!(i18n::nav_plugins_label(NshLocale::ZhCn), "Plugins");
-        assert_eq!(i18n::nav_mcp_label(NshLocale::ZhCn), "MCP");
+        assert_eq!(i18n::nav_mcp_label(NshLocale::ZhCn), "MCP servers");
         assert_eq!(i18n::nav_skills_label(NshLocale::ZhCn), "Skills");
-        assert_eq!(i18n::nav_prompts_label(NshLocale::ZhCn), "Prompt");
+        assert_eq!(i18n::nav_prompts_label(NshLocale::ZhCn), "Prompts");
 
         // Shared card frame enforces strict flex shrink + clipping and aligned footer rail
         assert!(shared_src.contains("pub fn catalog_card_frame("));

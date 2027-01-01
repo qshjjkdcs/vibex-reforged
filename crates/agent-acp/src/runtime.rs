@@ -4809,6 +4809,12 @@ pub(crate) struct AcpProcess {
     /// `VIBEX_AUTH_BROWSER_CAPTURE_DIR` is supplied; always `None` for local
     /// logins and regular sessions.
     auth_browser_capture: Option<AuthBrowserOutputCapture>,
+    /// True only for processes launched to perform an Agent sign-in
+    /// (`AcpProcessPurpose::Authentication`). Request-scoped URL elicitations
+    /// are legitimate only there: the Agent serves a local sign-in page (for
+    /// example the DeepSeek Harness API-key page) and waits for the owner to
+    /// finish on it.
+    authentication_process: bool,
     /// Bounds concurrent `fs/*` work so a burst of agent requests cannot
     /// exhaust the blocking pool the rest of the runtime shares.
     fs_operation_permits: Arc<tokio::sync::Semaphore>,
@@ -11243,6 +11249,17 @@ impl AcpProcess {
             self.respond_ok(rpc_id, elicitation_cancelled_response());
             return;
         };
+        match auth_request_url_elicitation(self.authentication_process, &request) {
+            AuthUrlElicitationDecision::Accept => {
+                self.respond_ok(rpc_id, elicitation_url_accepted_response());
+                return;
+            }
+            AuthUrlElicitationDecision::Reject => {
+                self.respond_ok(rpc_id, elicitation_cancelled_response());
+                return;
+            }
+            AuthUrlElicitationDecision::NotRequestScoped => {}
+        }
         let url_elicitation_id = match &request.mode {
             AcpElicitationMode::Form(form)
                 if matches!(&form.scope, AcpElicitationScope::Session(_)) =>
@@ -19564,6 +19581,7 @@ impl AcpRuntimeClient {
             transcript_home: claude_config_home(&spawn_env_overlays),
             antigravity_home,
             auth_browser_capture,
+            authentication_process: purpose == AcpProcessPurpose::Authentication,
             fs_operation_permits: Arc::new(tokio::sync::Semaphore::new(
                 ACP_FS_CONCURRENT_OPERATION_LIMIT,
             )),
@@ -28663,6 +28681,34 @@ fn normalize_elicitation_request(
     }
 }
 
+/// How an incoming URL elicitation that is not tied to a chat session should
+/// be answered. ACP request-scoped URL elicitations are used while an Agent is
+/// signing in (for example DeepSeek Harness serves its own local API-key page
+/// and waits for the owner). Only an authentication process may complete one;
+/// a session-scoped URL keeps going through the normal owner review path.
+enum AuthUrlElicitationDecision {
+    NotRequestScoped,
+    Accept,
+    Reject,
+}
+
+fn auth_request_url_elicitation(
+    authentication_process: bool,
+    request: &AcpCreateElicitationRequest,
+) -> AuthUrlElicitationDecision {
+    let AcpElicitationMode::Url(url_mode) = &request.mode else {
+        return AuthUrlElicitationDecision::NotRequestScoped;
+    };
+    if !matches!(&url_mode.scope, AcpElicitationScope::Request(_)) {
+        return AuthUrlElicitationDecision::NotRequestScoped;
+    }
+    if authentication_process && validate_elicitation_url(&url_mode.url).is_some() {
+        AuthUrlElicitationDecision::Accept
+    } else {
+        AuthUrlElicitationDecision::Reject
+    }
+}
+
 fn validate_elicitation_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -34883,6 +34929,7 @@ mod tests {
             transcript_home: None,
             antigravity_home: None,
             auth_browser_capture: None,
+            authentication_process: false,
             session_request_meta: None,
             fs_operation_permits: Arc::new(tokio::sync::Semaphore::new(
                 ACP_FS_CONCURRENT_OPERATION_LIMIT,
@@ -61580,6 +61627,63 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn request_scoped_url_elicitation_is_accepted_for_agent_authentication() {
+        // Shape sent by the DeepSeek Harness bridge during API-key sign-in: the
+        // elicitation is tied to the authenticate request, not to a chat session.
+        let request: AcpCreateElicitationRequest = serde_json::from_value(json!({
+            "mode": "url",
+            "requestId": "auth-request-7",
+            "elicitationId": "dsh-acp-auth-1",
+            "url": "http://127.0.0.1:45678/",
+            "message": "Save your API key for DEEPSEEK_API_KEY.",
+            "_meta": { "dsh": { "auth": { "credential": "DEEPSEEK_API_KEY" } } }
+        }))
+        .expect("request-scoped URL elicitation should parse");
+        assert!(matches!(
+            auth_request_url_elicitation(true, &request),
+            AuthUrlElicitationDecision::Accept
+        ));
+        assert!(matches!(
+            auth_request_url_elicitation(false, &request),
+            AuthUrlElicitationDecision::Reject
+        ));
+        for unsafe_url in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "https://user:pass@example.com/auth",
+        ] {
+            let bad: AcpCreateElicitationRequest = serde_json::from_value(json!({
+                "mode": "url",
+                "requestId": "auth-request-7",
+                "elicitationId": "dsh-acp-auth-2",
+                "url": unsafe_url,
+                "message": "Sign in"
+            }))
+            .expect("unsafe URL should still parse as a request");
+            assert!(
+                matches!(
+                    auth_request_url_elicitation(true, &bad),
+                    AuthUrlElicitationDecision::Reject
+                ),
+                "unsafe URL {unsafe_url} must not be accepted"
+            );
+        }
+        // A session-scoped URL keeps going through the owner review path.
+        let session: AcpCreateElicitationRequest = serde_json::from_value(json!({
+            "sessionId": "native-1",
+            "mode": "url",
+            "elicitationId": "elicit-oauth-1",
+            "url": "https://example.com/oauth/authorize",
+            "message": "Complete authorization in your browser"
+        }))
+        .expect("session URL elicitation parses");
+        assert!(matches!(
+            auth_request_url_elicitation(true, &session),
+            AuthUrlElicitationDecision::NotRequestScoped
+        ));
+    }
+
+    #[test]
     fn v1_url_elicitation_validates_urls_and_encodes_contentless_accept() {
         let valid_request: AcpCreateElicitationRequest = serde_json::from_value(json!({
             "sessionId": "native-1",
@@ -61680,6 +61784,7 @@ for line in sys.stdin:
             transcript_home: None,
             antigravity_home: None,
             auth_browser_capture: None,
+            authentication_process: false,
             session_request_meta: None,
             fs_operation_permits: Arc::new(tokio::sync::Semaphore::new(4)),
             command_display: "mock".to_string(),
@@ -61815,6 +61920,7 @@ for line in sys.stdin:
             transcript_home: None,
             antigravity_home: None,
             auth_browser_capture: None,
+            authentication_process: false,
             session_request_meta: None,
             fs_operation_permits: Arc::new(tokio::sync::Semaphore::new(
                 ACP_FS_CONCURRENT_OPERATION_LIMIT,

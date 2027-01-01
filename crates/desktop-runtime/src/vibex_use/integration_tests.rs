@@ -2500,6 +2500,9 @@ async fn archive_and_unarchive_reject_initializing_and_closed_children() {
 }
 
 mod agent_threads;
+mod adaptive;
+mod group_chat;
+mod hierarchy;
 use std::sync::Mutex;
 use vibex_core::SubmitUiSurfaceRequest;
 use vibex_db::UiSurfaceRepository;

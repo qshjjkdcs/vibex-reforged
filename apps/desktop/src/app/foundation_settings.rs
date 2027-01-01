@@ -6608,9 +6608,14 @@ pub(in crate::app) fn new_session_agent_mark(
 pub(in crate::app) fn startup_loading_wordmark(show_shimmer: bool, cx: &App) -> AnyElement {
     let base = cx.theme().muted_foreground.opacity(0.75);
     let glow = cx.theme().foreground;
-    let brand_mark_path =
+    let accent = cx.theme().primary;
+    let polar = crate::assets::cryosphere_preview() || theme::cryosphere(cx.theme().is_dark());
+    let brand_mark_path = if polar {
+        "icons/vibex/cryosphere.svg".to_owned()
+    } else {
         crate::plugin_theme_visuals::themed_icon_path("brand_mark", cx.theme().is_dark())
-            .unwrap_or_else(|| "icons/vibex/vibex-mark.svg".to_owned());
+            .unwrap_or_else(|| "icons/vibex/vibex-mark.svg".to_owned())
+    };
     let wordmark = move |scan_position: Option<f32>| {
         let color_at = |position| {
             scan_position.map_or(glow, |scan_position| {
@@ -6619,7 +6624,7 @@ pub(in crate::app) fn startup_loading_wordmark(show_shimmer: bool, cx: &App) -> 
         };
         h_flex()
             .items_center()
-            .gap(px(1.0))
+            .gap(px(if polar { 10.0 } else { 1.0 }))
             .child(
                 Icon::default()
                     .path(brand_mark_path.clone())
@@ -6627,14 +6632,14 @@ pub(in crate::app) fn startup_loading_wordmark(show_shimmer: bool, cx: &App) -> 
                     .h(px(45.0))
                     .mt(px(2.0))
                     .relative()
-                    .top(px(-6.0))
-                    .text_color(color_at(0.0)),
+                    .top(px(if polar { -1.0 } else { -6.0 }))
+                    .text_color(if polar { accent } else { color_at(0.0) }),
             )
             .child(
-                h_flex().children("ibex".chars().enumerate().map(|(index, character)| {
+                h_flex().children((if polar { "Cryosphere" } else { "ibex" }).chars().enumerate().map(|(index, character)| {
                     div()
                         .flex_none()
-                        .text_color(color_at((index + 1) as f32 / 4.0))
+                        .text_color(color_at((index + 1) as f32 / if polar { 10.0 } else { 4.0 }))
                         .child(character.to_string())
                 })),
             )

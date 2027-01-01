@@ -66,6 +66,11 @@ use crate::catalog::RuntimeOptionCatalogService;
 use crate::sidebar_organization::SessionGroupPresentationBridge;
 
 pub mod agent_threads;
+pub mod adaptive;
+pub mod compatibility;
+pub mod group_chat;
+pub mod hierarchy;
+pub mod inbox;
 mod budget;
 mod forge;
 mod operations;
@@ -130,6 +135,9 @@ pub struct VibexUseService {
     /// Wakes a bounded `vibex_wait` when any task fact changes.
     progress: Arc<Notify>,
     thread_updates: tokio::sync::watch::Sender<u64>,
+    adaptive_updates: tokio::sync::watch::Sender<u64>,
+    adaptive_gate: tokio::sync::Mutex<()>,
+    pub(crate) adaptive_selection: std::sync::OnceLock<std::sync::Weak<vibex_agent::runtime_selection::RuntimeSelectionService>>,
     operation_gates: std::sync::Mutex<
         std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>,
     >,
@@ -160,6 +168,9 @@ impl VibexUseService {
             authority: authority.into(),
             progress: manager.execution_progress(),
             thread_updates: tokio::sync::watch::channel(0).0,
+            adaptive_updates: tokio::sync::watch::channel(0).0,
+            adaptive_gate: Default::default(),
+            adaptive_selection: Default::default(),
             manager,
             runtime_catalog,
             presentation,
@@ -2113,6 +2124,47 @@ impl VibexUseService {
             return Err(error);
         }
 
+        // A chat linked to a workforce agent delegates through the hierarchy:
+        // the agent must be allowed to delegate, the target must resolve to an
+        // enabled agent in its reporting line, and the agent, workforce and
+        // provider concurrency limits apply. The owner's own composer
+        // delegations ride on the same tool call but carry the direct-human
+        // marker, so they are never restricted by an agent's permissions.
+        let hierarchy_plan = if arguments
+            .get(HUMAN_DIRECT_DELEGATION)
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+        {
+            None
+        } else {
+            match hierarchy::delegation_plan_with(
+                &conn,
+                &actor.session_id,
+                selection.agent_id.as_str(),
+                selection.model_id(),
+                arguments
+                    .get("target")
+                    .and_then(|target| target.get("hierarchyAgent"))
+                    .and_then(serde_json::Value::as_str)
+                    .or_else(|| {
+                        arguments
+                            .get("hierarchyAgent")
+                            .and_then(serde_json::Value::as_str)
+                    }),
+            ) {
+                Ok(plan) => plan,
+                Err(error) => {
+                    self.settle_operation(
+                        &conn,
+                        &operation,
+                        VibexUseOperationState::Failed,
+                        Some(&error),
+                    )?;
+                    return Err(error);
+                }
+            }
+        };
+
         let started = if let Some(session_id) = existing {
             if let Ok(Some(target_session)) = SessionRepository::get(&conn, &session_id)
                 && let Err(error) = self.enforce_bot_project_scope(
@@ -2326,6 +2378,13 @@ impl VibexUseService {
             VibexUseRef::session(&started.child_session_id),
         )?;
         self.settle_operation(&conn, &operation, VibexUseOperationState::Succeeded, None)?;
+        if let Some(plan) = hierarchy_plan.as_ref() {
+            hierarchy::record_delegation_started(
+                &conn,
+                plan,
+                started.delegation.id.as_str(),
+            );
+        }
         let _ = self.record_accepted_event(&conn, &started.delegation);
         let (presentation, presentation_error) =
             match self.apply_presentation(actor, &operation, arguments).await {
@@ -4006,10 +4065,40 @@ impl VibexUseService {
             // No explicit option: the caller may still have named an Agent and
             // a configuration. That is a *typed* selection, so it resolves
             // against the same catalogue instead of guessing an account.
-            let agent_id = optional_string(&target, "agentId", 128);
-            let model = optional_string(&target, "model", 256);
-            let reasoning_effort = optional_string(&target, "reasoningEffort", 128);
+            let mut agent_id = optional_string(&target, "agentId", 128);
+            let mut model = optional_string(&target, "model", 256);
+            let mut reasoning_effort = optional_string(&target, "reasoningEffort", 128);
             let mode_id = optional_string(&target, "modeId", 128);
+            let selection_fields_absent = agent_id.is_none()
+                && model.is_none()
+                && reasoning_effort.is_none()
+                && mode_id.is_none()
+                && target.get("providerProfileId").is_none()
+                && target.get("authSource").is_none()
+                && target.get("modelSelection").is_none()
+                && target.get("configValues").is_none();
+            if selection_fields_absent
+                && let Some(role) = optional_string(&target, "hierarchyAgent", 128)
+            {
+                // Naming only a logical hierarchy role is a complete target:
+                // the role's configured provider, default model and default
+                // reasoning decide where its work runs. Explicitly named target
+                // fields are never replaced; when present they must agree with
+                // the role and the catalogue.
+                let conn = self.open()?;
+                if let Some((provider, default_model, effort)) =
+                    hierarchy::role_target_defaults(&conn, &role)
+                {
+                    target["agentId"] = serde_json::Value::String(provider.clone());
+                    target["model"] = serde_json::Value::String(default_model.clone());
+                    if let Some(effort) = effort.as_deref() {
+                        target["reasoningEffort"] = serde_json::Value::String(effort.to_owned());
+                    }
+                    agent_id = Some(provider);
+                    model = Some(default_model);
+                    reasoning_effort = effort;
+                }
+            }
             if agent_id.is_none()
                 && model.is_none()
                 && reasoning_effort.is_none()
@@ -6918,6 +7007,9 @@ impl VibexUseToolHost for VibexUseService {
         if let Some(rt) = self.plugin_tools.get() {
             defs.extend(rt.list_exposed_tools());
         }
+        if !read_only_run && self.adaptive_enabled(actor) {
+            defs.push(adaptive::definition());
+        }
         if !read_only_run && self.thread_participant(actor) {
             defs.extend(agent_threads::definitions());
         }
@@ -6932,6 +7024,9 @@ impl VibexUseToolHost for VibexUseService {
     ) -> VibexUseDynamicToolFuture<'a> {
         Box::pin(async move {
             self.authorize_actor(&actor)?;
+            if name == adaptive::TOOL {
+                return self.adaptive_tool(&actor, arguments).await.map(Some);
+            }
             if agent_threads::TOOLS.contains(&name) {
                 return self.thread_tool(&actor, name, arguments).map(Some);
             }

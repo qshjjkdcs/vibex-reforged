@@ -2170,6 +2170,7 @@ fn tool_input_schema_part_1(tool: VibexUseTool) -> Value {
                 "target": {
                     "type": "object",
                     "properties": {
+                        "hierarchyAgent": string("Logical role id from Agent Hierarchy, for example lead-developer or chief-technical-advisor. If no other target selection is given, that role's configured provider, default model and default reasoning are used. With selectionRef, agentId, model or reasoningEffort the target must agree with the role."),
                         "selectionRef": string("vibex://runtime-option/... or vibex://@<instance_id>/runtime-option/... from vibex_discover."),
                         "catalogRevision": { "type": "integer" },
                         "agentId": string("Only when no selectionRef is given."),

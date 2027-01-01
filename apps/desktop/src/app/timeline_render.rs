@@ -10257,7 +10257,38 @@ impl VibexWorkbench {
                     COMPOSER_FOOTER_CONTROL_SIZE,
                     COMPOSER_FOOTER_GLYPH_SIZE,
                     cx,
-                ));
+                ))
+                .child({
+                    // One-click display level for the busy parts of a chat:
+                    // Compact folds runs of tool calls and keeps reasoning
+                    // collapsed, leaving the owner's messages and the agent's
+                    // answers standing out; Full is the ordinary view.
+                    let compact = self.ui_state.session.auto_collapse_tool_calls;
+                    let label = if compact {
+                        "Work details: Compact"
+                    } else {
+                        "Work details: Full"
+                    };
+                    let tooltip = if compact {
+                        "Compact work details are on: runs of tool calls are folded and reasoning stays collapsed so only essential messages stand out. Click for full details."
+                    } else {
+                        "Full work details are shown. Click to fold runs of tool calls and keep reasoning collapsed for a cleaner chat."
+                    };
+                    Button::new("composer-compact-work-details")
+                        .xsmall()
+                        .ghost()
+                        .h(px(24.0))
+                        .px_1()
+                        .label(label)
+                        .tooltip(tooltip)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let next = !this.ui_state.session.auto_collapse_tool_calls;
+                            this.set_auto_collapse_tool_calls(next, cx);
+                            if next {
+                                this.set_reasoning_expanded_by_default(false, cx);
+                            }
+                        }))
+                });
             let app_weak = cx.entity().downgrade();
             let app_weak_open = app_weak.clone();
             let open_agent_id = hover_agent_id.clone();

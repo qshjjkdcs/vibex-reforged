@@ -804,6 +804,12 @@ impl VibexWorkbench {
             sidebar_organization_task: None,
             session_group_presentation_task: None,
             threads: Default::default(),
+            models: Default::default(),
+            group: Default::default(),
+            group_input: cx.new(|cx| TextareaState::new(window,cx).placeholder("Write a message for the selected chats").auto_grow(2,6)),
+            hierarchy: Default::default(),
+            hierarchy_input: cx.new(|cx| TextareaState::new(window, cx).placeholder("Value for the selected agent field").auto_grow(1, 4)),
+            hierarchy_preset: cx.new(|cx| InputState::new(window, cx).placeholder("Preset name")),
             home: Default::default(),
             session_group_presentation_recovery_pending: false,
             new_session_agent_drop_target: None,
@@ -3655,12 +3661,7 @@ impl VibexWorkbench {
                     // The named Windows preview opts in only on first launch.
                     // Leave every existing profile (including recovery) untouched.
                     let mut state = load.state;
-                    if !load.existed_on_disk
-                        && cfg!(target_os = "windows")
-                        && std::env::current_exe().ok().is_some_and(|path| {
-                            path.file_stem().is_some_and(|name| name.eq_ignore_ascii_case("Cryosphere"))
-                        })
-                    {
+                    if !load.existed_on_disk && crate::assets::cryosphere_preview() {
                         state.appearance.theme = ModelThemeMode::Dark;
                         state.appearance.theme_selection.select_dark("cryosphere");
                     }

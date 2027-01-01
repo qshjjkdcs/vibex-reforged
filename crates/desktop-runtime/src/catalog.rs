@@ -2487,4 +2487,81 @@ mod tests {
             Some(&installed)
         ));
     }
+
+    #[tokio::test]
+    async fn api_profile_models_feed_catalog_and_stay_source_scoped_for_adaptive_switching() {
+        let (_directory, catalog, provider_config, agent_id, _provider) = catalog_fixture(false);
+        let first = create_profile(
+            &provider_config,
+            &agent_id,
+            "API profile",
+            vec![configured_model("api-a"), configured_model("api-b")],
+        );
+        let listed = catalog.list().await.unwrap();
+        let base = listed
+            .options
+            .iter()
+            .find(|option| {
+                option.selection.provider_profile_id() == Some(&first.id)
+                    && option.selection.model_id() == Some("api-a")
+            })
+            .expect("a model added through an API profile appears in the runtime catalog")
+            .selection
+            .clone();
+        let source = crate::adaptive::source_key(&base);
+        let alternatives = crate::adaptive::choices(&listed, &base)
+            .filter_map(|option| option.selection.model_id().map(str::to_owned))
+            .collect::<Vec<_>>();
+        assert!(
+            alternatives.iter().any(|id| id == "api-b"),
+            "another model on the same API profile is selectable for policy alternatives: {alternatives:?}"
+        );
+        let second = create_profile(
+            &provider_config,
+            &agent_id,
+            "Second API profile",
+            vec![configured_model("api-c")],
+        );
+        let after = catalog.list().await.unwrap();
+        assert_ne!(
+            listed.revision, after.revision,
+            "adding an API profile changes the catalog revision"
+        );
+        let refreshed_base = after
+            .options
+            .iter()
+            .find(|option| {
+                option.selection.provider_profile_id() == Some(&first.id)
+                    && option.selection.model_id() == Some("api-a")
+            })
+            .unwrap()
+            .selection
+            .clone();
+        assert_eq!(
+            source,
+            crate::adaptive::source_key(&refreshed_base),
+            "adding another API profile does not move an existing chat's source"
+        );
+        let alternatives_after = crate::adaptive::choices(&after, &refreshed_base)
+            .filter_map(|option| option.selection.model_id().map(str::to_owned))
+            .collect::<Vec<_>>();
+        assert!(alternatives_after.iter().any(|id| id == "api-b"));
+        assert!(
+            !alternatives_after.iter().any(|id| id == "api-c"),
+            "a model on another API profile does not become an allowed alternative for this chat"
+        );
+        let second_option = after
+            .options
+            .iter()
+            .find(|option| {
+                option.selection.provider_profile_id() == Some(&second.id)
+                    && option.selection.model_id() == Some("api-c")
+            })
+            .expect("the newly added API profile is selectable in its own right");
+        assert_ne!(
+            source,
+            crate::adaptive::source_key(&second_option.selection),
+            "a separate API profile is a separate policy source"
+        );
+    }
 }

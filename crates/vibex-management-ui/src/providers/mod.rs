@@ -782,7 +782,7 @@ fn render_providers_detail_with_bar(
     let sel_for_back = p.selection.clone();
     let b_back = bridge.clone();
     let bar = workbench_breadcrumb_bar(
-        "Provider",
+        "Providers",
         current_label,
         None,
         bar_actions,

@@ -2469,6 +2469,9 @@ impl VibexWorkbench {
                                     .as_deref()
                                     .is_none_or(|existing| existing != &catalog);
                             if catalog_changed {
+                                if this.models.open && this.threads_available() {
+                                    this.open_models(this.models.current.clone(),cx);
+                                }
                                 this.runtime_catalog = Some(Rc::new(catalog));
                                 this.runtime_catalog_is_provisional = false;
                                 should_notify = true;

@@ -2,6 +2,8 @@
 
 This is a research preview based on Vibex 13ae0e9. The application, its AGPL-3.0-or-later licence and upstream notices retain the Vibex identity. No change to Tritium is required.
 
+[Adaptive controls, model compatibility and group chat](adaptive.md) · [Agent Hierarchy](hierarchy.md) · [Windows build](windows.md)
+
 ## Try the workstation
 
 On Windows, a first launch of **Cryosphere.exe** with a new profile selects the dark Cryosphere theme. It respects existing profiles. To switch manually, open Settings → Appearance → Dark → Show all themes → Cryosphere. The built-in dark palette is independent of the light selection. Pick another dark palette to switch back. The palette is authored in `crates/vibex-ui/theme/tokens.json`. Regenerate the Rust table with `node scripts/generate-tokens.mjs --write`.
@@ -131,4 +133,4 @@ Warm-up and software rasterization produced substantial variation, especially in
 
 ### Remaining validation
 
-Windows packaging, hardware GPU profiling, prolonged large-history stress tests, a full keyboard and assistive technology audit, a loaded embedded browser page and two distinct live provider sessions remain unverified. Chromium was unavailable in the isolated test environment. The provider login integrations were left intact. No real account login was performed. This is a research preview with selected regression suites, not a production certification.
+The first preview left Windows packaging, hardware GPU profiling, prolonged large-history stress tests, a full keyboard and assistive technology audit, a loaded embedded browser page and two distinct live provider sessions unverified. Chromium was unavailable in the isolated test environment. The provider login integrations were left intact. No real account login was performed. This is a research preview with selected regression suites, not a production certification.
