@@ -834,6 +834,7 @@ impl VibexWorkbench {
             .min_w_0()
             .child(top_nav)
             .children(mode_tabs)
+            .child(self.render_sidebar_team_chat_links(cx))
             .child(
                 h_flex()
                     .min_h(px(24.0))
@@ -1128,6 +1129,60 @@ impl VibexWorkbench {
                         ),
                 )
             })
+            .into_any_element()
+    }
+
+    /// A permanent, labeled shortcut to each project's Team chat.
+    ///
+    /// The project-row actions only appear on hover, which makes a shared room
+    /// for the whole team easy to miss. Keep this entry visible at the top of
+    /// the sidebar so an owner can reach any project's Team chat in one click.
+    fn render_sidebar_team_chat_links(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut seen = BTreeSet::new();
+        let mut projects = Vec::new();
+        for (project, _) in &self.workspaces {
+            let project_id = project.id.as_str().to_owned();
+            if !seen.insert(project_id.clone()) {
+                continue;
+            }
+            projects.push((project_id, self.sidebar_project_display_name(project)));
+        }
+        if projects.is_empty() {
+            return div().into_any_element();
+        }
+        let theme = cx.theme();
+        v_flex()
+            .w_full()
+            .flex_none()
+            .px_4()
+            .pt_2()
+            .gap_1()
+            .child(
+                div()
+                    .text_sm()
+                    .font_medium()
+                    .text_color(theme.sidebar_foreground.opacity(0.52))
+                    .child(locale::text("Team chats", "团队聊天", "團隊聊天")),
+            )
+            .children(projects.into_iter().map(|(project_id, project_name)| {
+                let selected = self.is_team_chat_open_for_project(project_id.as_str());
+                let tooltip = format!("Open Team chat for {project_name}");
+                Button::new(SharedString::from(format!(
+                    "sidebar-team-chat-{project_id}"
+                )))
+                .small()
+                .ghost()
+                .w_full()
+                .h(px(32.0))
+                .justify_start()
+                .selected(selected)
+                .icon(Icon::new(IconName::Bot).mr_2())
+                .label(project_name)
+                .tooltip(tooltip)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_team_chat_for_project(project_id.clone(), window, cx);
+                }))
+            }))
             .into_any_element()
     }
 

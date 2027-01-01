@@ -6,7 +6,7 @@ Owners open it from **Home → Agent Hub**, or directly from **Team chat** on Ho
 
 ## Enable and scope
 
-Every project has its own Team chat. Each project header has a Team chat button, and the Home Team chat entry is labelled with the current project. Opening it resolves only that project's own chat; it never falls back to a hub belonging to a different project. Hub data is stored per project and workspace, and the desktop chooses one canonical workspace for the project's Team chat.
+Every project has its own Team chat. The sidebar has an always-visible **Team chats** section listing each project by name; one click opens that project's Team chat without hovering a project row or returning Home. The project-header action remains available, and the Home Team chat entry is labelled with the current project. Opening an entry resolves only that project's own chat; it never falls back to a hub belonging to a different project. Hub data is stored per project and workspace, and the desktop chooses one canonical workspace for the project's Team chat.
 
 Enabling is an explicit owner action:
 

@@ -411,6 +411,12 @@ impl VibexWorkbench {
         self.open_comm_hub_scoped(Some(project_id), true, window, cx);
     }
 
+    pub(in crate::app) fn is_team_chat_open_for_project(&self, project_id: &str) -> bool {
+        self.comm_hub.open
+            && self.comm_hub.team_only
+            && self.comm_hub.scope_project_id.as_deref() == Some(project_id)
+    }
+
     fn open_comm_hub_scoped(
         &mut self,
         project_id: Option<String>,
