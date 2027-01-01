@@ -23,7 +23,7 @@ pub(crate) mod tools;
 pub use access::HubFullAccessRequest;
 pub use messages::{
     HubMessage, HubPage, HubPostResult, HubReadRequest, HubSearchHit, HubSearchRequest,
-    HubSearchResults,
+    HubSearchResults, HubThread,
 };
 pub use posting::HubHumanPostRequest;
 
@@ -178,6 +178,19 @@ CREATE TABLE IF NOT EXISTS cryosphere_comm_access_v1 (
     updated_at_ms INTEGER NOT NULL,
     PRIMARY KEY (project_id, workspace_id, role_id)
 );
+CREATE TABLE IF NOT EXISTS cryosphere_comm_threads_v1 (
+    channel_id TEXT NOT NULL,
+    root_id TEXT NOT NULL,
+    root_seq INTEGER NOT NULL,
+    closed_at_ms INTEGER,
+    closed_by TEXT,
+    close_reason TEXT,
+    low_novelty_streak INTEGER NOT NULL DEFAULT 0,
+    last_activity_ms INTEGER NOT NULL,
+    PRIMARY KEY (channel_id, root_id)
+);
+CREATE INDEX IF NOT EXISTS cryosphere_comm_threads_activity
+    ON cryosphere_comm_threads_v1(channel_id, last_activity_ms);
 "#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,6 +239,13 @@ pub struct HubSettings {
     pub hourly_channel_wakes: u32,
     /// Consecutive agent messages before automatic channel pause.
     pub max_consecutive_agent_messages: u32,
+    /// Consecutive low-novelty agent replies before one discussion thread is
+    /// closed automatically. The owner can reopen the thread.
+    #[serde(default = "default_max_unproductive_agent_messages")]
+    pub max_unproductive_agent_messages: u32,
+}
+fn default_max_unproductive_agent_messages() -> u32 {
+    4
 }
 impl Default for HubSettings {
     fn default() -> Self {
@@ -234,6 +254,7 @@ impl Default for HubSettings {
             hourly_agent_wakes: 12,
             hourly_channel_wakes: 30,
             max_consecutive_agent_messages: 12,
+            max_unproductive_agent_messages: default_max_unproductive_agent_messages(),
         }
     }
 }
@@ -243,6 +264,7 @@ impl HubSettings {
             && (1..=120).contains(&self.hourly_agent_wakes)
             && (1..=300).contains(&self.hourly_channel_wakes)
             && (2..=100).contains(&self.max_consecutive_agent_messages)
+            && (2..=20).contains(&self.max_unproductive_agent_messages)
     }
 }
 
@@ -428,6 +450,16 @@ pub enum HubAction {
     PinMessage {
         message_seq: i64,
         pinned: bool,
+    },
+    /// Close or reopen one discussion thread. Closing blocks new replies in
+    /// that thread while leaving the rest of the channel available.
+    CloseThread {
+        root_id: String,
+        closed: bool,
+    },
+    /// Ask the runtime to assign a different agent to verify a technical claim.
+    RequestVerification {
+        message_id: String,
     },
 }
 
@@ -649,6 +681,9 @@ fn require_hub_enabled(
     if !state.enabled {
         return Err(hub_unavailable());
     }
+    // Additive tables introduced by newer builds are created lazily for an
+    // already-enabled hub, before any read or write can reference them.
+    ensure_hub_tables(conn)?;
     Ok(state)
 }
 
@@ -1238,6 +1273,60 @@ fn build_hub_agents(
     Ok(agents)
 }
 
+/// Pick a different enabled agent for an owner-requested verification. Review,
+/// verification and quality remits score highest; the result is deterministic
+/// for a stable roster, and the chosen role is visible in the request message.
+fn choose_hub_verifier(
+    book: &WorkforceBook,
+    roster: &[String],
+    target: &HubMessage,
+    channel: &ChannelRow,
+    members: &BTreeSet<String>,
+) -> Option<String> {
+    let mut best: Option<(i32, String)> = None;
+    for role_id in roster {
+        if target.sender_role_id.as_deref() == Some(role_id.as_str()) {
+            continue;
+        }
+        if channel.private && !members.contains(role_id) {
+            continue;
+        }
+        let Some(agent) = book
+            .agents
+            .iter()
+            .find(|agent| agent.id == *role_id && agent.enabled && agent.session_id.is_some())
+        else {
+            continue;
+        };
+        let mut vocabulary = format!("{} {}", agent.role, agent.responsibilities.join(" "));
+        vocabulary.push_str(&format!(" {}", agent.name));
+        let lower = vocabulary.to_ascii_lowercase();
+        let mut score = 0;
+        if lower.contains("review") {
+            score += 6;
+        }
+        if lower.contains("verif") {
+            score += 6;
+        }
+        if lower.contains("quality") || lower.contains("qa") {
+            score += 4;
+        }
+        if lower.contains("technical advis") || lower.contains("technical adviser") {
+            score += 4;
+        }
+        if lower.contains("architect") {
+            score += 2;
+        }
+        if lower.contains("lead") {
+            score += 1;
+        }
+        if best.as_ref().is_none_or(|(best_score, _)| score > *best_score) {
+            best = Some((score, role_id.clone()));
+        }
+    }
+    best.map(|(_, role_id)| role_id)
+}
+
 impl VibexUseService {
     fn signal_hub(&self) {
         self.hub_updates.send_modify(|n| *n = n.wrapping_add(1));
@@ -1616,6 +1705,11 @@ impl VibexUseService {
         let book = self.hierarchy_snapshot()?;
         let live = self.hierarchy_live()?;
         let conn = self.open()?;
+        ensure_hub_tables(&conn)?;
+        // The UI refresh is also a safe periodic pump for deferred batches.
+        // The background worker normally drains them sooner; this covers an
+        // app restart with durable pending rows.
+        let _ = self.flush_due_hub_wake_batches();
         posting::reconcile_hub_deliveries(&conn, project_id, workspace_id)?;
         let roster = hub_roles(&conn, project_id, workspace_id)?;
         seed_hub_channels(
@@ -2152,6 +2246,154 @@ impl VibexUseService {
                     "Pinned a discovery.",
                 );
                 (scope.0, scope.1)
+            }
+            HubAction::CloseThread { root_id, closed } => {
+                if root_id.trim().is_empty() || root_id.len() > 200 {
+                    return Err(hub_invalid("A valid thread root message id is required."));
+                }
+                let conn = self.open()?;
+                let root = conn
+                    .query_row(
+                        "SELECT c.project_id, c.workspace_id, c.id, m.seq, m.reply_to
+                         FROM cryosphere_comm_messages_v1 m
+                         JOIN cryosphere_comm_channels_v1 c ON c.id = m.channel_id
+                         WHERE m.id = ?1",
+                        [&root_id],
+                        |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, String>(1)?,
+                                row.get::<_, String>(2)?,
+                                row.get::<_, i64>(3)?,
+                                row.get::<_, Option<String>>(4)?,
+                            ))
+                        },
+                    )
+                    .optional()
+                    .map_err(|_| hub_storage())?
+                    .ok_or_else(|| {
+                        hub_conflict("comm_hub_message_missing", "The message no longer exists.")
+                    })?;
+                require_hub_enabled(&conn, &root.0, &root.1)?;
+                if root.4.is_some() {
+                    return Err(hub_invalid(
+                        "Thread actions require the root message of the discussion.",
+                    ));
+                }
+                let now = unix_timestamp_ms();
+                posting::ensure_hub_thread(&conn, &root.2, &root_id, root.3, now)?;
+                if closed {
+                    conn.execute(
+                        "UPDATE cryosphere_comm_threads_v1
+                         SET closed_at_ms = ?3, closed_by = 'owner',
+                             close_reason = 'Closed by owner', low_novelty_streak = 0,
+                             last_activity_ms = ?3
+                         WHERE channel_id = ?1 AND root_id = ?2",
+                        params![root.2, root_id, now],
+                    )
+                    .map_err(|_| hub_storage())?;
+                } else {
+                    conn.execute(
+                        "UPDATE cryosphere_comm_threads_v1
+                         SET closed_at_ms = NULL, closed_by = NULL, close_reason = NULL,
+                             low_novelty_streak = 0, last_activity_ms = ?3
+                         WHERE channel_id = ?1 AND root_id = ?2",
+                        params![root.2, root_id, now],
+                    )
+                    .map_err(|_| hub_storage())?;
+                }
+                log_hub_event(
+                    &conn,
+                    &root.0,
+                    &root.1,
+                    Some(&root.2),
+                    if closed { "thread_closed" } else { "thread_reopened" },
+                    "owner",
+                    if closed {
+                        "Closed the discussion thread."
+                    } else {
+                        "Reopened the discussion thread."
+                    },
+                );
+                (root.0, root.1)
+            }
+            HubAction::RequestVerification { message_id } => {
+                if message_id.trim().is_empty() || message_id.len() > 200 {
+                    return Err(hub_invalid("A valid message id is required."));
+                }
+                let conn = self.open()?;
+                let channel_id: Option<String> = conn
+                    .query_row(
+                        "SELECT channel_id FROM cryosphere_comm_messages_v1 WHERE id = ?1",
+                        [&message_id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|_| hub_storage())?;
+                let Some(channel_id) = channel_id else {
+                    return Err(hub_conflict(
+                        "comm_hub_message_missing",
+                        "The message no longer exists.",
+                    ));
+                };
+                let target = messages::load_hub_message_by_id(&conn, &channel_id, &message_id)?
+                    .ok_or_else(|| {
+                        hub_conflict("comm_hub_message_missing", "The message no longer exists.")
+                    })?;
+                let channel = channel_row(&conn, &channel_id)?;
+                require_hub_enabled(&conn, &channel.project_id, &channel.workspace_id)?;
+                if target.sender_kind != "agent" {
+                    return Err(hub_invalid(
+                        "Independent verification is requested for agent-authored technical claims.",
+                    ));
+                }
+                if matches!(
+                    target.kind.as_str(),
+                    "verification_request" | "verification_result"
+                ) {
+                    return Err(hub_invalid(
+                        "Choose the original technical claim rather than a verification message.",
+                    ));
+                }
+                let book = self.hierarchy_snapshot()?;
+                let roster = hub_roles(&conn, &channel.project_id, &channel.workspace_id)?;
+                let members: BTreeSet<String> =
+                    messages::hub_member_rows(&conn, &channel_id)?
+                        .into_iter()
+                        .map(|(role_id, _)| role_id)
+                        .collect();
+                let verifier = choose_hub_verifier(&book, &roster, &target, &channel, &members)
+                    .ok_or_else(|| {
+                        hub_conflict(
+                            "comm_hub_verifier_unavailable",
+                            "No different enabled agent is available to verify this claim.",
+                        )
+                    })?;
+                let verifier_name = book
+                    .agents
+                    .iter()
+                    .find(|agent| agent.id == verifier)
+                    .map(|agent| agent.name.clone())
+                    .unwrap_or_else(|| verifier.clone());
+                let scope = (
+                    target.project_id.clone(),
+                    target.workspace_id.clone(),
+                );
+                let body = format!(
+                    "Owner requested independent verification of the technical claim in message {} (sequence {}). {} should inspect the cited evidence or run its own checks, then reply with VERIFIED, REFUTED or INCONCLUSIVE and cite evidence.",
+                    target.id, target.seq, verifier_name
+                );
+                drop(conn);
+                self.post_hub_message(
+                    &target.channel_id,
+                    &body,
+                    vec![verifier],
+                    Some(target.id.clone()),
+                    Vec::new(),
+                    "verification_request",
+                    messages::HubMessageSender::Human,
+                )?;
+                scope
             }
         };
         self.signal_hub();

@@ -816,6 +816,7 @@ fn agent_message_and_wake_limits_are_enforced_and_visible() {
             hourly_agent_wakes: 1,
             hourly_channel_wakes: 30,
             max_consecutive_agent_messages: 10,
+            max_unproductive_agent_messages: 4,
         },
     );
     let orchestrator = team.actor(&f, "chief-orchestrator");
@@ -1002,7 +1003,7 @@ fn owner_team_chat_reaches_the_whole_roster_while_agent_chatter_stays_explicit()
         .iter()
         .find(|delivery| delivery.target_role == "chief-technical-advisor")
         .expect("the owner's explicit mention did not target the standby advisor");
-    assert_eq!(advisor.status, "failed");
+    assert_eq!(advisor.status, "pending");
     assert!(!advisor.reason.as_deref().unwrap_or("").contains("Standby"));
     assert_eq!(explicit_advisor.message.sender_model, None);
 
@@ -1324,6 +1325,350 @@ async fn agents_change_only_their_projects_hierarchy_on_explicit_owner_instructi
             .name,
         "Owner-confirmed Lead"
     );
+}
+
+#[tokio::test]
+async fn deferred_wakes_batch_follow_up_posts_for_one_target() {
+    let f = Fixture::new();
+    let harness = install_hub_coordinator(&f);
+    let team = Team::new(&f);
+    let snapshot = team.enable(&f);
+    let general = team.channel(&snapshot, "General engineering").id.clone();
+
+    let first = f
+        .service
+        .comm_hub_tool(
+            &team.actor(&f, "chief-orchestrator"),
+            TOOLS[4],
+            json!({
+                "channel": general,
+                "body": "Batch marker alpha: inspect the GPU allocator budget finding.",
+                "mentions": ["lead-developer"]
+            }),
+        )
+        .unwrap();
+    let first_seq = first["message"]["seq"].as_i64().unwrap();
+    let second = f
+        .service
+        .comm_hub_tool(
+            &team.actor(&f, "chief-orchestrator"),
+            TOOLS[4],
+            json!({
+                "channel": general,
+                "body": "Batch marker beta: also inspect the allocator test evidence.",
+                "mentions": ["lead-developer"]
+            }),
+        )
+        .unwrap();
+    let second_seq = second["message"]["seq"].as_i64().unwrap();
+
+    for seq in [first_seq, second_seq] {
+        let delivery = delivery(
+            &f,
+            &team,
+            &general,
+            seq,
+            "lead-developer",
+        )
+        .await;
+        assert!(
+            matches!(delivery.status.as_str(), "delivered" | "completed"),
+            "unexpected batched delivery status: {}",
+            delivery.status
+        );
+    }
+    let calls = harness.dispatched.lock().unwrap();
+    let lead_calls = calls
+        .iter()
+        .filter(|call| call.session_id == team.sessions["lead-developer"].id)
+        .collect::<Vec<_>>();
+    let call_summaries = lead_calls
+        .iter()
+        .map(|call| {
+            format!(
+                "{}: {}",
+                call.message_idempotency_key,
+                call.text.chars().take(160).collect::<String>()
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        lead_calls.len(),
+        1,
+        "two rapid posts should coalesce into one provider turn for the same target: {call_summaries:?}"
+    );
+    let text = &lead_calls[0].text;
+    assert!(text.contains("Batch marker alpha"));
+    assert!(text.contains("Batch marker beta"));
+    assert!(text.contains("combined into one provider turn"));
+    assert!(text.contains("Current unread context is limited"));
+    assert!(lead_calls[0].message_idempotency_key.starts_with("hub-batch-"));
+}
+
+#[test]
+fn repeated_low_novelty_replies_close_one_thread_until_the_owner_reopens_it() {
+    let f = Fixture::new();
+    let team = Team::new(&f);
+    let snapshot = team.enable(&f);
+    let general = team.channel(&snapshot, "General engineering").id.clone();
+    team.settings(
+        &f,
+        HubSettings {
+            max_unproductive_agent_messages: 2,
+            ..HubSettings::default()
+        },
+    );
+    let root = f
+        .service
+        .hub_post_human(HubHumanPostRequest {
+            channel_id: general.clone(),
+            body: "Owner asks: confirm whether the GPU allocator budget fix is complete.".into(),
+            mentions: Vec::new(),
+            reply_to: None,
+            references: Vec::new(),
+        })
+        .unwrap();
+    let root_id = root.message.id.clone();
+
+    let reply = |role: &str, body: &str| {
+        f.service
+            .comm_hub_tool(
+                &team.actor(&f, role),
+                TOOLS[4],
+                json!({
+                    "channel": general,
+                    "replyTo": root_id,
+                    "body": body
+                }),
+            )
+            .unwrap()
+    };
+    reply(
+        "lead-developer",
+        "The GPU allocator budget fix is complete and verified.",
+    );
+    reply(
+        "chief-orchestrator",
+        "The GPU allocator budget fix is complete and verified now.",
+    );
+    let third = reply(
+        "lead-developer",
+        "The GPU allocator budget fix is complete and verified already.",
+    );
+    assert_eq!(third["threadAutoClosed"], true);
+    assert_eq!(third["deliveries"].as_array().unwrap().len(), 0);
+
+    let page = f
+        .service
+        .hub_read(crate::HubReadRequest {
+            channel: general.clone(),
+            after_seq: None,
+            before_seq: None,
+            limit: Some(20),
+            thread_root: Some(root_id.clone()),
+        })
+        .unwrap();
+    let thread = page.thread.expect("thread view should carry its state");
+    assert!(thread.closed);
+    assert!(thread.low_novelty_streak >= 2);
+    assert!(thread
+        .close_reason
+        .as_deref()
+        .is_some_and(|reason| reason.contains("low-novelty")));
+
+    let blocked = f.service.comm_hub_tool(
+        &team.actor(&f, "routine-maintenance-specialist"),
+        TOOLS[4],
+        json!({
+            "channel": general,
+            "replyTo": root_id,
+            "body": "The allocator budget is confirmed in the latest commit."
+        }),
+    );
+    assert!(blocked
+        .as_ref()
+        .is_err_and(|error| error.message.contains("thread is closed")));
+
+    f.service
+        .hub_action(HubAction::CloseThread {
+            root_id: root_id.clone(),
+            closed: false,
+        })
+        .unwrap();
+    let reopened = reply(
+        "routine-maintenance-specialist",
+        "The allocator budget is confirmed in the latest commit.",
+    );
+    assert_eq!(reopened["threadAutoClosed"], false);
+}
+
+#[test]
+fn independent_verification_enforces_independence_evidence_and_one_result_per_verifier() {
+    let f = Fixture::new();
+    let team = Team::new(&f);
+    let snapshot = team.enable(&f);
+    let general = team.channel(&snapshot, "General engineering").id.clone();
+    let claim = post(
+        &f,
+        &team,
+        "lead-developer",
+        &general,
+        "Technical claim: the CUDA allocator now respects the configured GPU budget.",
+    )
+    .unwrap();
+    let claim_id = claim["message"]["id"].as_str().unwrap().to_owned();
+    let request = |role: &str, verifier: &str, body: &str| {
+        f.service.comm_hub_tool(
+            &team.actor(&f, role),
+            TOOLS[4],
+            json!({
+                "channel": general,
+                "replyTo": claim_id,
+                "kind": "verification_request",
+                "mentions": [verifier],
+                "body": body
+            }),
+        )
+    };
+    let self_verifier = request(
+        "chief-orchestrator",
+        "chief-orchestrator",
+        "Please independently verify the allocator budget claim.",
+    )
+    .unwrap_err();
+    assert!(self_verifier.message.contains("different from both"));
+    let author_verifier = request(
+        "chief-orchestrator",
+        "lead-developer",
+        "Please independently verify your own allocator budget claim.",
+    )
+    .unwrap_err();
+    assert!(author_verifier.message.contains("different from both"));
+
+    let valid_request = request(
+        "chief-orchestrator",
+        "chief-technical-advisor",
+        "Please independently verify the allocator budget claim with fresh evidence.",
+    )
+    .unwrap();
+    let request_id = valid_request["message"]["id"].as_str().unwrap().to_owned();
+    let open_again = request(
+        "chief-orchestrator",
+        "chief-technical-advisor",
+        "Second request while the first allocator verification is still open.",
+    )
+    .unwrap_err();
+    assert!(open_again.message.contains("already open"));
+
+    let result = |role: &str, body: &str, references: Value| {
+        f.service.comm_hub_tool(
+            &team.actor(&f, role),
+            TOOLS[4],
+            json!({
+                "channel": general,
+                "replyTo": request_id,
+                "kind": "verification_result",
+                "references": references,
+                "body": body
+            }),
+        )
+    };
+    let wrong_verifier = result(
+        "routine-maintenance-specialist",
+        "VERIFIED the allocator budget claim.",
+        json!([{"kind": "file", "value": "Cargo.toml"}]),
+    )
+    .unwrap_err();
+    assert!(wrong_verifier.message.contains("not designated"));
+    let no_evidence = result(
+        "chief-technical-advisor",
+        "VERIFIED the allocator budget claim.",
+        json!([]),
+    )
+    .unwrap_err();
+    assert!(no_evidence.message.contains("evidence reference"));
+    let no_verdict = result(
+        "chief-technical-advisor",
+        "The allocator budget claim looks plausible.",
+        json!([{"kind": "file", "value": "Cargo.toml"}]),
+    )
+    .unwrap_err();
+    assert!(no_verdict.message.contains("VERIFIED, REFUTED or INCONCLUSIVE"));
+
+    let accepted = result(
+        "chief-technical-advisor",
+        "VERIFIED the allocator budget claim against the cited CUDA budget code and regression evidence.",
+        json!([{
+            "kind": "file",
+            "value": "Cargo.toml",
+            "label": "Allocator budget code"
+        }]),
+    )
+    .unwrap();
+    assert_eq!(accepted["message"]["kind"], "verification_result");
+    assert_eq!(accepted["message"]["senderRoleId"], "chief-technical-advisor");
+    let duplicate = result(
+        "chief-technical-advisor",
+        "VERIFIED again with a different sentence but the same cited evidence.",
+        json!([{"kind": "file", "value": "Cargo.toml"}]),
+    )
+    .unwrap_err();
+    assert!(duplicate.message.contains("already submitted"));
+}
+
+#[test]
+fn owner_verify_action_assigns_a_different_reviewer_for_an_agent_claim() {
+    let f = Fixture::new();
+    let team = Team::new(&f);
+    let snapshot = team.enable(&f);
+    let general = team.channel(&snapshot, "General engineering").id.clone();
+    let claim = post(
+        &f,
+        &team,
+        "lead-developer",
+        &general,
+        "Owner-visible claim: allocator budgeting regression tests pass on Windows.",
+    )
+    .unwrap();
+    let claim_id = claim["message"]["id"].as_str().unwrap().to_owned();
+    f.service
+        .hub_action(HubAction::RequestVerification {
+            message_id: claim_id.clone(),
+        })
+        .unwrap();
+    let page = f
+        .service
+        .hub_read(crate::HubReadRequest {
+            channel: general,
+            after_seq: None,
+            before_seq: None,
+            limit: Some(20),
+            thread_root: None,
+        })
+        .unwrap();
+    let request = page
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.kind == "verification_request")
+        .expect("the owner verification action did not create a request");
+    assert_eq!(request.sender_kind, "human");
+    assert_eq!(request.reply_to.as_deref(), Some(claim_id.as_str()));
+    assert_eq!(request.mentions.len(), 1);
+    assert_ne!(
+        request.mentions[0], "lead-developer",
+        "the claim author must not be selected as its independent verifier"
+    );
+}
+
+#[test]
+fn legacy_hub_settings_without_the_thread_guard_load_with_the_safe_default() {
+    let legacy: HubSettings = serde_json::from_str(
+        r#"{"hourlyAgentMessages":60,"hourlyAgentWakes":12,"hourlyChannelWakes":30,"maxConsecutiveAgentMessages":12}"#,
+    )
+    .unwrap();
+    assert_eq!(legacy.max_unproductive_agent_messages, 4);
+    assert!(legacy.valid());
 }
 
 /// Test-only profile seeder for the desktop computer-use verification.

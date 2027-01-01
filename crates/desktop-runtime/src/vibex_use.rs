@@ -13,8 +13,8 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rusqlite::OptionalExtension as _;
 use tokio::sync::Notify;
@@ -139,6 +139,10 @@ pub struct VibexUseService {
     thread_updates: tokio::sync::watch::Sender<u64>,
     adaptive_updates: tokio::sync::watch::Sender<u64>,
     hub_updates: tokio::sync::watch::Sender<u64>,
+    /// A weak self-reference lets the Hub schedule one deferred wake-batch
+    /// flush without keeping the runtime service alive.
+    hub_batch_weak: std::sync::OnceLock<Weak<Self>>,
+    hub_batch_flush_scheduled: AtomicBool,
     adaptive_gate: tokio::sync::Mutex<()>,
     pub(crate) adaptive_selection: std::sync::OnceLock<std::sync::Weak<vibex_agent::runtime_selection::RuntimeSelectionService>>,
     operation_gates: std::sync::Mutex<
@@ -165,7 +169,7 @@ impl VibexUseService {
         sidebar: Arc<dyn RemoteSidebarOrganizationSource>,
         activation_revision: u64,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        let service = Arc::new(Self {
             db_path: db_path.into(),
             home_dir: std::sync::OnceLock::new(),
             authority: authority.into(),
@@ -173,6 +177,8 @@ impl VibexUseService {
             thread_updates: tokio::sync::watch::channel(0).0,
             adaptive_updates: tokio::sync::watch::channel(0).0,
             hub_updates: tokio::sync::watch::channel(0).0,
+            hub_batch_weak: std::sync::OnceLock::new(),
+            hub_batch_flush_scheduled: AtomicBool::new(false),
             adaptive_gate: Default::default(),
             adaptive_selection: Default::default(),
             manager,
@@ -188,7 +194,9 @@ impl VibexUseService {
             compute: std::sync::OnceLock::new(),
             plugin_tools: std::sync::OnceLock::new(),
             plugin_change_observer: std::sync::OnceLock::new(),
-        })
+        });
+        let _ = service.hub_batch_weak.set(Arc::downgrade(&service));
+        service
     }
 
     pub fn attach_bots(&self, bots: crate::BotHandle) {

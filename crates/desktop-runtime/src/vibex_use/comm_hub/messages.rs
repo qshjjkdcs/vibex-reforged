@@ -48,7 +48,21 @@ pub struct HubPage {
     pub has_more: bool,
     pub next_before_seq: Option<i64>,
     pub next_after_seq: Option<i64>,
+    /// Present when this page is a single thread view. Includes the owner's
+    /// open/closed state and the automatic unproductive-discussion guard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<HubThread>,
     pub generated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubThread {
+    pub root_id: String,
+    pub closed: bool,
+    pub closed_by: Option<String>,
+    pub close_reason: Option<String>,
+    pub low_novelty_streak: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +126,9 @@ pub struct HubPostResult {
     pub deliveries: Vec<HubDelivery>,
     pub duplicate: bool,
     pub channel_auto_paused: bool,
+    /// True when this reply reached the configured low-novelty limit and
+    /// automatically closed its discussion thread.
+    pub thread_auto_closed: bool,
 }
 
 #[derive(Clone)]
@@ -335,17 +352,40 @@ pub(crate) fn normalize_hub_text(body: &str) -> String {
 
 pub(crate) fn validate_hub_kind(kind: &str, human: bool) -> VibexResult<()> {
     if human {
-        if kind != "message" {
-            return Err(hub_invalid("Owner messages are always ordinary messages."));
+        if !matches!(kind, "message" | "verification_request") {
+            return Err(hub_invalid(
+                "Owner messages are ordinary messages or independent verification requests.",
+            ));
         }
         return Ok(());
     }
-    if !matches!(kind, "message" | "assistance_request" | "escalation") {
+    if !matches!(
+        kind,
+        "message"
+            | "assistance_request"
+            | "escalation"
+            | "verification_request"
+            | "verification_result"
+    ) {
         return Err(hub_invalid(
-            "Message kind must be message, assistance_request or escalation.",
+            "Message kind must be message, assistance_request, escalation, verification_request or verification_result.",
         ));
     }
     Ok(())
+}
+
+pub(crate) fn verification_verdict(body: &str) -> Option<&'static str> {
+    let first = body
+        .split_whitespace()
+        .next()?
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+        .to_ascii_lowercase();
+    match first.as_str() {
+        "verified" => Some("verified"),
+        "refuted" => Some("refuted"),
+        "inconclusive" => Some("inconclusive"),
+        _ => None,
+    }
 }
 
 pub(crate) fn sanitize_hub_model(model: Option<&str>) -> Option<String> {
@@ -641,6 +681,36 @@ pub(crate) fn read_hub_channel_messages(
         );
     }
     let _ = channel;
+    let thread = match request.thread_root.as_deref() {
+        Some(root) => conn
+            .query_row(
+                "SELECT root_id, closed_at_ms, closed_by, close_reason, low_novelty_streak
+                 FROM cryosphere_comm_threads_v1
+                 WHERE channel_id = ?1 AND root_id = ?2",
+                params![request.channel, root],
+                |row| {
+                    Ok(HubThread {
+                        root_id: row.get(0)?,
+                        closed: row.get::<_, Option<i64>>(1)?.is_some(),
+                        closed_by: row.get(2)?,
+                        close_reason: row.get(3)?,
+                        low_novelty_streak: u32::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
+                    })
+                },
+            )
+            .optional()
+            .map_err(|_| hub_storage())?
+            .or_else(|| {
+                Some(HubThread {
+                    root_id: root.to_owned(),
+                    closed: false,
+                    closed_by: None,
+                    close_reason: None,
+                    low_novelty_streak: 0,
+                })
+            }),
+        None => None,
+    };
     Ok(HubPage {
         channel_id: request.channel.clone(),
         channel_name,
@@ -648,6 +718,7 @@ pub(crate) fn read_hub_channel_messages(
         has_more,
         next_before_seq,
         next_after_seq,
+        thread,
         generated_at_ms: unix_timestamp_ms(),
     })
 }
@@ -885,6 +956,7 @@ impl VibexUseService {
         if !hub_tables_exist(&conn)? {
             return Err(hub_unavailable());
         }
+        ensure_hub_tables(&conn)?;
         read_hub_channel_messages(&conn, &request, None, HUB_READ_MAX)
     }
 
