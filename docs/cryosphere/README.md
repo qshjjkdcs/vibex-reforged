@@ -2,7 +2,7 @@
 
 This is a research preview based on Vibex 13ae0e9. The application, its AGPL-3.0-or-later licence and upstream notices retain the Vibex identity. No change to Tritium is required.
 
-[Adaptive controls, model compatibility and group chat](adaptive.md) · [Agent Hierarchy](hierarchy.md) · [Windows build](windows.md)
+[Adaptive controls, model compatibility and group chat](adaptive.md) · [Agent Communication Hub](communication-hub.md) · [Agent Hierarchy](hierarchy.md) · [Windows build](windows.md)
 
 ## Try the workstation
 

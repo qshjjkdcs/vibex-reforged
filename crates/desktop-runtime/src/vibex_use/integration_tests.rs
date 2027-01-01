@@ -2501,6 +2501,7 @@ async fn archive_and_unarchive_reject_initializing_and_closed_children() {
 
 mod agent_threads;
 mod adaptive;
+mod comm_hub;
 mod group_chat;
 mod hierarchy;
 use std::sync::Mutex;

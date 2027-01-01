@@ -402,6 +402,7 @@ mod adaptive;
 mod group_chat;
 mod hierarchy;
 mod cryosphere;
+mod comm_hub;
 mod delegation_and_stall;
 mod helpers_layout_composer;
 mod new_session_actions;
@@ -1665,6 +1666,9 @@ pub struct VibexWorkbench {
     models: adaptive::ModelPanel,
     group: group_chat::Group,
     group_input: Entity<TextareaState>,
+    comm_hub: comm_hub::CommHubPanel,
+    comm_hub_input: Entity<TextareaState>,
+    comm_hub_search: Entity<InputState>,
     hierarchy: hierarchy::HierarchyPanel,
     hierarchy_input: Entity<TextareaState>,
     hierarchy_preset: Entity<InputState>,

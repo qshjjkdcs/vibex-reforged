@@ -1310,6 +1310,9 @@ impl VibexWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.comm_hub.open && self.threads_available() {
+            return self.comm_hub_panel(window, cx);
+        }
         if self.group.open && self.threads_available() && theme::cryosphere(cx.theme().is_dark()) {
             return self.group_panel(cx);
         }
@@ -2331,6 +2334,9 @@ impl VibexWorkbench {
                     )
                     .children(leading)
                     .when(dashboard, |d| d.child(self.home_composer_actions(cx)))
+                    .when(!dashboard && !self.new_session_expanded, |d| {
+                        d.child(self.home_hub_actions(cx))
+                    })
                     .child(
                         v_flex()
                             .id("new-session-compose")

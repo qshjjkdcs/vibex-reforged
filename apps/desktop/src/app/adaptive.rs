@@ -148,6 +148,9 @@ impl VibexWorkbench {
         let Some(runtime) = self.local_authority() else {
             return;
         };
+        self.comm_hub.open = false;
+        self.comm_hub.monitor = None;
+        self.comm_hub.pending = None;
         let vm = &mut self.models;
         vm.open = true;
         vm.registry = None;

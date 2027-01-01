@@ -68,6 +68,7 @@ use crate::sidebar_organization::SessionGroupPresentationBridge;
 pub mod agent_threads;
 pub mod adaptive;
 pub mod compatibility;
+pub mod comm_hub;
 pub mod group_chat;
 pub mod hierarchy;
 pub mod inbox;
@@ -136,6 +137,7 @@ pub struct VibexUseService {
     progress: Arc<Notify>,
     thread_updates: tokio::sync::watch::Sender<u64>,
     adaptive_updates: tokio::sync::watch::Sender<u64>,
+    hub_updates: tokio::sync::watch::Sender<u64>,
     adaptive_gate: tokio::sync::Mutex<()>,
     pub(crate) adaptive_selection: std::sync::OnceLock<std::sync::Weak<vibex_agent::runtime_selection::RuntimeSelectionService>>,
     operation_gates: std::sync::Mutex<
@@ -169,6 +171,7 @@ impl VibexUseService {
             progress: manager.execution_progress(),
             thread_updates: tokio::sync::watch::channel(0).0,
             adaptive_updates: tokio::sync::watch::channel(0).0,
+            hub_updates: tokio::sync::watch::channel(0).0,
             adaptive_gate: Default::default(),
             adaptive_selection: Default::default(),
             manager,
@@ -7013,6 +7016,9 @@ impl VibexUseToolHost for VibexUseService {
         if !read_only_run && self.thread_participant(actor) {
             defs.extend(agent_threads::definitions());
         }
+        if !read_only_run && self.comm_hub_participant(actor) {
+            defs.extend(comm_hub::tools::definitions());
+        }
         defs
     }
 
@@ -7029,6 +7035,9 @@ impl VibexUseToolHost for VibexUseService {
             }
             if agent_threads::TOOLS.contains(&name) {
                 return self.thread_tool(&actor, name, arguments).map(Some);
+            }
+            if comm_hub::tools::TOOLS.contains(&name) {
+                return self.comm_hub_tool(&actor, name, arguments).map(Some);
             }
             if vibex_config_switch::is_plugin_authoring_tool(name) {
                 let value = self

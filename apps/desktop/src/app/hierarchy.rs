@@ -158,6 +158,9 @@ fn provider_limit_label(value: Option<u8>) -> String {
 
 impl VibexWorkbench {
     pub(super) fn open_hierarchy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.comm_hub.open = false;
+        self.comm_hub.monitor = None;
+        self.comm_hub.pending = None;
         self.models.open = false;
         self.group.open = false;
         self.threads.open = false;

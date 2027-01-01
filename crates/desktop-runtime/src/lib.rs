@@ -62,6 +62,11 @@ mod usage;
 mod vibex_use;
 pub use vibex_use::agent_threads::ThreadAction;
 pub use vibex_use::{adaptive, compatibility};
+pub use vibex_use::comm_hub::{
+    HubAction, HubAgent, HubChannel, HubChannelKind, HubDelivery, HubMember, HubReference,
+    HubFullAccessRequest, HubHumanPostRequest, HubMessage, HubPage, HubPostResult, HubReadRequest,
+    HubScopeCandidate, HubSearchHit, HubSearchRequest, HubSearchResults, HubSettings, HubSnapshot,
+};
 pub use vibex_use::group_chat::{
     GroupOutcomeStatus, GroupRecipient, GroupRecipientOutcome, GroupSendRequest, GroupSendResult,
 };

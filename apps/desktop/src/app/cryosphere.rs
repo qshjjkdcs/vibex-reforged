@@ -131,6 +131,7 @@ impl VibexWorkbench {
                                     && !this.threads.open
                                     && !this.models.open
                                     && !this.group.open
+                                    && !this.comm_hub.open
                                     && theme::cryosphere(cx.theme().is_dark()),
                                 !crate::motion::window_is_inactive(),
                             )
@@ -696,6 +697,15 @@ impl VibexWorkbench {
                         .ghost()
                         .label("Agent Hierarchy")
                         .on_click(cx.listener(|this, _, window, cx| this.open_hierarchy(window, cx))),
+                )
+            })
+            .when(self.threads_available(), |bar| {
+                bar.child(
+                    Button::new("cryo-hub")
+                        .small()
+                        .ghost()
+                        .label("Agent Hub")
+                        .on_click(cx.listener(|this, _, window, cx| this.open_comm_hub(window, cx))),
                 )
             })
             .child(self.home_button("cryo-layout", "Customize", Section::Layout, cx));
@@ -1485,6 +1495,18 @@ impl VibexWorkbench {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.group.open = true;
                             cx.notify()
+                        })),
+                )
+            })
+            .when(self.threads_available(), |bar| {
+                bar.child(
+                    Button::new("cryo-team-chat")
+                        .small()
+                        .ghost()
+                        .label("Team chat")
+                        .tooltip("Open the Agent Communication Hub Team chat")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_comm_hub(window, cx)
                         })),
                 )
             })
