@@ -9,7 +9,8 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 use vibex_desktop_runtime::{
     HubAction, HubChannel, HubChannelKind, HubFullAccessRequest, HubHumanPostRequest, HubMessage,
-    HubPage, HubReadRequest, HubScopeCandidate, HubSearchRequest, HubSearchResults, HubSnapshot,
+    HubPage, HubReadRequest, HubReference, HubScopeCandidate, HubSearchRequest, HubSearchResults,
+    HubSnapshot, HUB_MAX_REFERENCES,
 };
 
 pub(super) struct CommHubPanel {
@@ -37,6 +38,8 @@ pub(super) struct CommHubPanel {
     notice: Option<String>,
     confirm_full_access: Option<String>,
     clear_draft: bool,
+    attachments: Vec<HubReference>,
+    attachment_task: Option<Task<()>>,
     side_width: f32,
     pub(super) pending: Option<Task<()>>,
     pub(super) monitor: Option<Task<()>>,
@@ -66,6 +69,8 @@ impl Default for CommHubPanel {
             notice: None,
             confirm_full_access: None,
             clear_draft: false,
+            attachments: Vec::new(),
+            attachment_task: None,
             side_width: 256.0,
             pending: None,
             monitor: None,
@@ -431,6 +436,8 @@ impl VibexWorkbench {
         self.comm_hub.anchor_seq = None;
         self.comm_hub.search = None;
         self.comm_hub.mentions.clear();
+        self.comm_hub.attachments.clear();
+        self.comm_hub.attachment_task = None;
         self.comm_hub.reply_to = None;
         self.comm_hub.error = None;
         self.comm_hub.notice = None;
@@ -490,6 +497,7 @@ impl VibexWorkbench {
         self.comm_hub.open = false;
         self.comm_hub.monitor = None;
         self.comm_hub.pending = None;
+        self.comm_hub.attachment_task = None;
     }
 
     /// Fetch the snapshot and the current feed. The request generation makes
@@ -726,6 +734,7 @@ impl VibexWorkbench {
         self.comm_hub.page = None;
         self.comm_hub.search = None;
         self.comm_hub.mentions.clear();
+        self.comm_hub.attachments.clear();
         self.comm_hub.reply_to = None;
         self.comm_hub.confirm_full_access = None;
         self.comm_hub.clear_draft = true;
@@ -750,6 +759,150 @@ impl VibexWorkbench {
         cx.notify();
     }
 
+    fn comm_hub_add_attachment_path(
+        &mut self,
+        path: &std::path::Path,
+        label: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(path_text) = path.to_str() else {
+            self.comm_hub.error = Some("That file path is not valid Unicode.".into());
+            cx.notify();
+            return false;
+        };
+        if !path.is_file() {
+            self.comm_hub.error = Some("Only files can be attached; folders are not supported.".into());
+            cx.notify();
+            return false;
+        }
+        if path_text.len() > 512 {
+            self.comm_hub.error = Some("The attached file path is too long for the hub.".into());
+            cx.notify();
+            return false;
+        }
+        if self
+            .comm_hub
+            .attachments
+            .iter()
+            .any(|attachment| attachment.value == path_text)
+        {
+            return false;
+        }
+        if self.comm_hub.attachments.len() >= HUB_MAX_REFERENCES {
+            self.comm_hub.error = Some("A message can carry at most eight attachments.".into());
+            cx.notify();
+            return false;
+        }
+        let label = label
+            .or_else(|| path.file_name().and_then(|name| name.to_str()).map(str::to_owned))
+            .unwrap_or_else(|| "Attached file".into())
+            .trim()
+            .chars()
+            .take(120)
+            .collect::<String>();
+        if label.is_empty() {
+            self.comm_hub.error = Some("The attached file needs a display name.".into());
+            cx.notify();
+            return false;
+        }
+        self.comm_hub.attachments.push(HubReference {
+            kind: "file".into(),
+            value: path_text.to_owned(),
+            label: Some(label),
+        });
+        self.comm_hub.error = None;
+        cx.notify();
+        true
+    }
+
+    fn comm_hub_add_attachment_image(&mut self, image: &Image, cx: &mut Context<Self>) -> bool {
+        match self.persist_composer_image(image) {
+            Ok(path) => {
+                let label = format!(
+                    "{}.{}",
+                    locale::text("Pasted image", "粘贴的图片", "貼上的圖片"),
+                    image.format().extension()
+                );
+                self.comm_hub_add_attachment_path(&path, Some(label), cx);
+                true
+            }
+            Err(error) => {
+                self.comm_hub.error = Some(format!("Clipboard image could not be saved: {error}"));
+                cx.notify();
+                true
+            }
+        }
+    }
+
+    fn comm_hub_capture_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composition_active = self.comm_hub_input.update(cx, |input, cx| {
+            EntityInputHandler::marked_text_range(input, window, cx).is_some()
+        });
+        if composition_active {
+            return;
+        }
+        let Some(clipboard) = cx.read_from_clipboard() else {
+            return;
+        };
+        let mut captured = false;
+        for entry in clipboard.into_entries() {
+            match entry {
+                ClipboardEntry::Image(image) => {
+                    captured |= self.comm_hub_add_attachment_image(&image, cx);
+                }
+                ClipboardEntry::ExternalPaths(paths) => {
+                    for path in paths.paths() {
+                        self.comm_hub_add_attachment_path(path, None, cx);
+                        captured = true;
+                    }
+                }
+                ClipboardEntry::String(string) => {
+                    if let Some((format, bytes)) = decode_html_data_image(&string.text) {
+                        captured |= self
+                            .comm_hub_add_attachment_image(&Image::from_bytes(format, bytes), cx);
+                    }
+                    if let Some(metadata) = string.metadata.as_deref()
+                        && let Some((format, bytes)) = decode_html_data_image(metadata)
+                    {
+                        captured |= self
+                            .comm_hub_add_attachment_image(&Image::from_bytes(format, bytes), cx);
+                    }
+                }
+            }
+        }
+        if captured {
+            self.comm_hub_input
+                .update(cx, |input, cx| input.focus(window, cx));
+            cx.stop_propagation();
+        }
+        cx.notify();
+    }
+
+    fn comm_hub_choose_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.comm_hub.attachment_task.is_some() {
+            return;
+        }
+        let picker = gpui_tokio::Tokio::spawn(cx, async move {
+            rfd::AsyncFileDialog::new()
+                .set_title(locale::text("Attach files", "添加附件", "新增附件"))
+                .pick_files()
+                .await
+        });
+        self.comm_hub.attachment_task = Some(cx.spawn_in(window, async move |entity, cx| {
+            let paths = picker.await.ok().flatten();
+            let _ = entity.update_in(cx, |this, _window, cx| {
+                this.comm_hub.attachment_task = None;
+                if let Some(paths) = paths {
+                    for path in paths {
+                        this.comm_hub_add_attachment_path(path.path(), None, cx);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn comm_hub_send(&mut self, cx: &mut Context<Self>) {
         if self.comm_hub.sending || self.comm_hub.busy {
             return;
@@ -760,12 +913,25 @@ impl VibexWorkbench {
         let Some(channel_id) = self.comm_hub.channel_id.clone() else {
             return;
         };
-        let body = self.comm_hub_input.read(cx).value().trim().to_string();
-        if body.is_empty() {
-            self.comm_hub.error = Some("Write a message before sending.".into());
+        let raw_body = self.comm_hub_input.read(cx).value().trim().to_string();
+        let references = self.comm_hub.attachments.clone();
+        if raw_body.is_empty() && references.is_empty() {
+            self.comm_hub.error = Some("Write a message or attach a file before sending.".into());
             cx.notify();
             return;
         }
+        let body = if raw_body.is_empty() {
+            format!(
+                "Attached files: {}",
+                references
+                    .iter()
+                    .filter_map(|reference| reference.label.as_deref())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        } else {
+            raw_body
+        };
         if body.len() > 32_000 {
             self.comm_hub.error = Some("Messages can be at most 32,000 bytes.".into());
             cx.notify();
@@ -780,7 +946,7 @@ impl VibexWorkbench {
             body,
             mentions: self.comm_hub.mentions.iter().cloned().collect(),
             reply_to: self.comm_hub.reply_to.clone(),
-            references: Vec::new(),
+            references,
         };
         let _ = scope;
         self.comm_hub.sending = true;
@@ -796,6 +962,7 @@ impl VibexWorkbench {
                     Ok(Ok(result)) => {
                         this.comm_hub.clear_draft = true;
                         this.comm_hub.mentions.clear();
+                        this.comm_hub.attachments.clear();
                         this.comm_hub.reply_to = None;
                         let attempted = result
                             .deliveries
@@ -880,6 +1047,7 @@ impl VibexWorkbench {
         self.comm_hub.page = None;
         self.comm_hub.search = None;
         self.comm_hub.mentions.clear();
+        self.comm_hub.attachments.clear();
         self.comm_hub.reply_to = None;
         self.comm_hub.confirm_full_access = None;
         self.comm_hub.notice = None;
@@ -1829,9 +1997,97 @@ impl VibexWorkbench {
                 div()
                     .w_full()
                     .min_w_0()
+                    .capture_action(cx.listener(|this, _: &InputPaste, window, cx| {
+                        this.comm_hub_capture_paste(window, cx)
+                    }))
                     .child(Textarea::new(&self.comm_hub_input)),
             )
             .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("comm-hub-attach-files")
+                            .small()
+                            .ghost()
+                            .label("Attach files")
+                            .tooltip("Choose one or more files from a folder")
+                            .disabled(
+                                self.comm_hub.sending
+                                    || self.comm_hub.attachments.len() >= HUB_MAX_REFERENCES,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.comm_hub_choose_attachments(window, cx)
+                            })),
+                    )
+                    .child(hub_text(
+                        "or paste copied files or screenshots with Ctrl+V",
+                        cx,
+                    )),
+            );
+        if !self.comm_hub.attachments.is_empty() {
+            let mut chips = h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .flex_wrap()
+                .gap_1()
+                .child(hub_text(
+                    format!(
+                        "{}/{} files attached",
+                        self.comm_hub.attachments.len(),
+                        HUB_MAX_REFERENCES
+                    ),
+                    cx,
+                ));
+            for (index, attachment) in self.comm_hub.attachments.iter().enumerate() {
+                let label = attachment
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| attachment.value.clone());
+                chips = chips.child(
+                    h_flex()
+                        .min_w_0()
+                        .max_w(px(320.))
+                        .items_center()
+                        .gap_1()
+                        .rounded(theme.radius)
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.muted.opacity(0.35))
+                        .pl_2()
+                        .pr_1()
+                        .py_1()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .child(label),
+                        )
+                        .child(
+                            Button::new(format!("comm-hub-remove-attachment-{index}"))
+                                .xsmall()
+                                .ghost()
+                                .compact()
+                                .icon(IconName::Close)
+                                .tooltip("Remove attachment")
+                                .disabled(self.comm_hub.sending)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if index < this.comm_hub.attachments.len() {
+                                        this.comm_hub.attachments.remove(index);
+                                        this.comm_hub.error = None;
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                );
+            }
+            composer = composer.child(chips);
+        }
+        composer = composer.child(
                 h_flex()
                     .w_full()
                     .items_center()
@@ -1883,7 +2139,7 @@ impl VibexWorkbench {
                             .disabled(
                                 self.comm_hub.sending
                                     || self.comm_hub.busy
-                                    || draft_empty,
+                                    || (draft_empty && self.comm_hub.attachments.is_empty()),
                             )
                             .on_click(cx.listener(|this, _, _, cx| this.comm_hub_send(cx))),
                     )

@@ -66,6 +66,7 @@ pub use vibex_use::comm_hub::{
     HubAction, HubAgent, HubChannel, HubChannelKind, HubDelivery, HubMember, HubReference,
     HubFullAccessRequest, HubHumanPostRequest, HubMessage, HubPage, HubPostResult, HubReadRequest,
     HubScopeCandidate, HubSearchHit, HubSearchRequest, HubSearchResults, HubSettings, HubSnapshot,
+    HUB_MAX_REFERENCES,
 };
 pub use vibex_use::group_chat::{
     GroupOutcomeStatus, GroupRecipient, GroupRecipientOutcome, GroupSendRequest, GroupSendResult,
