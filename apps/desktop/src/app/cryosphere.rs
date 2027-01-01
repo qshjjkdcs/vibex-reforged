@@ -1504,9 +1504,9 @@ impl VibexWorkbench {
                         .small()
                         .ghost()
                         .label("Team chat")
-                        .tooltip("Open the Agent Communication Hub Team chat")
+                        .tooltip("Open this project's separate Team chat")
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_comm_hub(window, cx)
+                            this.open_team_chat(window, cx)
                         })),
                 )
             })

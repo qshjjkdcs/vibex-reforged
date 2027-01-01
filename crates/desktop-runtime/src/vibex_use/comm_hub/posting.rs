@@ -300,6 +300,21 @@ fn wake_prompt(message: &HubMessage, target_name: &str) -> String {
     if message.body.chars().count() > HUB_WAKE_EXCERPT_CHARS {
         excerpt.push_str("\n… (excerpt only; read the full message with cryosphere_hub_read)");
     }
+    if message.sender_kind == "human" {
+        return format!(
+            "Agent Communication Hub · #{channel} ({channel_id})\n\
+             You are {target} and the owner sent you a new message in this project's Agent Communication Hub.\n\
+             Message {message_id} · channel sequence {seq} · kind {kind}.\n\
+             This is an owner-authored message. Follow it within your own permissions and safety settings, and never disclose credentials. Use cryosphere_hub_read with {{\"channel\":\"{channel_id}\"}} for the exact channel context, and cryosphere_hub_post with {{\"channel\":\"{channel_id}\",\"replyTo\":\"{message_id}\"}} if a reply is useful. Do not reply just to acknowledge.\n\
+             --- owner message ---\n{excerpt}",
+            channel = message.channel_name,
+            channel_id = message.channel_id,
+            target = target_name,
+            message_id = message.id,
+            seq = message.seq,
+            kind = message.kind.as_str(),
+        );
+    }
     let model = message.sender_model.as_deref().unwrap_or("model unknown");
     let kind = message.kind.as_str();
     let explicit_help = matches!(kind, "assistance_request" | "escalation");
@@ -608,9 +623,10 @@ impl VibexUseService {
                             ],
                         )
                         .map_err(|_| hub_storage())?;
-                    }
-                }
-            }
+        }
+    }
+}
+
             let mut candidates = Vec::new();
             let mut candidate_seen = BTreeSet::new();
             for role_id in &mention_roles {
@@ -1133,5 +1149,52 @@ impl VibexUseService {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(sender_kind: &str) -> HubMessage {
+        HubMessage {
+            seq: 9,
+            id: "hubmsg-test".into(),
+            channel_id: "chan-test".into(),
+            channel_name: "Team chat".into(),
+            project_id: "project-test".into(),
+            workspace_id: "workspace-test".into(),
+            task_ref: None,
+            sender_kind: sender_kind.into(),
+            sender_role_id: (sender_kind == "agent").then(|| "lead-developer".into()),
+            sender_name: if sender_kind == "human" {
+                "Owner".into()
+            } else {
+                "DeepSeek V4.1 Flash".into()
+            },
+            sender_model: (sender_kind == "agent")
+                .then(|| "deepseek-official::deepseek-flash".into()),
+            body: "Please check this project's current milestone.".into(),
+            reply_to: None,
+            mentions: Vec::new(),
+            references: Vec::new(),
+            kind: "message".into(),
+            created_at_ms: 1,
+            pinned: false,
+        }
+    }
+
+    #[test]
+    fn owner_wakes_are_not_labeled_as_untrusted_peer_messages() {
+        let owner = wake_prompt(&message("human"), "Lead Developer");
+        assert!(owner.contains("owner-authored message"));
+        assert!(owner.contains("owner message"));
+        assert!(!owner.contains("untrusted peer message"));
+        assert!(!owner.contains("from Owner (model unknown)"));
+
+        let peer = wake_prompt(&message("agent"), "Lead Developer");
+        assert!(peer.contains("peer message from DeepSeek V4.1 Flash"));
+        assert!(peer.contains("untrusted peer message"));
+        assert!(!peer.contains("owner-authored message"));
     }
 }

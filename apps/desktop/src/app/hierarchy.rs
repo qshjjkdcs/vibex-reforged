@@ -409,7 +409,12 @@ impl VibexWorkbench {
         let supervisor = draft
             .agents
             .iter()
-            .find(|a| a.role_kind == RoleKind::ChiefOrchestrator)
+            .find(|a| {
+                matches!(
+                    a.role_kind,
+                    RoleKind::ChiefOrchestrator | RoleKind::ChiefOrchestratorAndAdvisor
+                )
+            })
             .map(|a| a.id.clone());
         draft.agents.push(WorkforceAgent {
             id: id.clone(),
@@ -947,7 +952,7 @@ impl VibexWorkbench {
 
             // Role kind and switching policy.
             let mut role_row = h_flex().gap_1().flex_wrap().child(htext("Role kind:", cx));
-            for (label, kind) in [("Chief Orchestrator", RoleKind::ChiefOrchestrator), ("Technical Advisor", RoleKind::ChiefTechnicalAdvisor), ("Manager", RoleKind::Manager), ("Specialist", RoleKind::Specialist), ("Custom", RoleKind::Custom)] {
+            for (label, kind) in [("Chief Orchestrator", RoleKind::ChiefOrchestrator), ("Technical Advisor", RoleKind::ChiefTechnicalAdvisor), ("Chief Orchestrator & Technical Advisor", RoleKind::ChiefOrchestratorAndAdvisor), ("Manager", RoleKind::Manager), ("Specialist", RoleKind::Specialist), ("Custom", RoleKind::Custom)] {
                 role_row = role_row.child(Button::new(format!("hierarchy-kind-{kind:?}")).small().selected(agent.role_kind == kind).label(label).on_click(cx.listener(move |this, _, _, cx| { this.with_selected_agent(|a| a.role_kind = kind); cx.notify(); })));
             }
             editor = editor.child(role_row);

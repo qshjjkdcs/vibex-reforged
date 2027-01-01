@@ -494,31 +494,60 @@ fn validate_notify(value: &str) -> VibexResult<()> {
     Ok(())
 }
 
-fn default_hub_roles(book: &WorkforceBook) -> Vec<String> {
+fn role_is_linked_in_scope(
+    conn: &DbConnection,
+    agent: &WorkforceAgent,
+    project_id: &str,
+    workspace_id: &str,
+) -> VibexResult<bool> {
+    if !agent.enabled {
+        return Ok(false);
+    }
+    let Some(session_id) = &agent.session_id else {
+        return Ok(false);
+    };
+    let Some(session) = SessionRepository::get(conn, session_id).map_err(|_| hub_storage())? else {
+        return Ok(false);
+    };
+    Ok(session.project_id.as_str() == project_id
+        && session.workspace_id.as_str() == workspace_id
+        && session.deleted_at_ms.is_none()
+        && session.archived_at_ms.is_none())
+}
+
+/// The fresh hub roster is scoped to the project/workspace being enabled.
+/// Preferred default role ids come first when they are linked there; other
+/// enabled, linked roles fill the remaining slots in hierarchy order. This
+/// keeps a custom five-role team complete without borrowing roles from another
+/// project.
+fn default_hub_roles(
+    conn: &DbConnection,
+    book: &WorkforceBook,
+    project_id: &str,
+    workspace_id: &str,
+) -> VibexResult<Vec<String>> {
     let mut roles = Vec::new();
+    let mut seen = BTreeSet::new();
     for id in HUB_DEFAULT_ROLES {
-        if book.agents.iter().any(|agent| agent.id == id && agent.enabled) {
-            roles.push(id.to_owned());
+        if let Some(agent) = book.agents.iter().find(|agent| agent.id == id)
+            && role_is_linked_in_scope(conn, agent, project_id, workspace_id)?
+            && seen.insert(agent.id.clone())
+        {
+            roles.push(agent.id.clone());
         }
     }
-    if roles.is_empty() {
-        let mut models = BTreeSet::new();
-        for agent in book.agents.iter().filter(|agent| agent.enabled) {
-            let model = agent
-                .current_model
-                .as_deref()
-                .or(agent.default_model.as_deref())
-                .or(agent.preferred_model.as_deref())
-                .unwrap_or("");
-            if models.insert(model.to_owned()) {
-                roles.push(agent.id.clone());
-                if roles.len() == 5 {
-                    break;
-                }
-            }
+    for agent in &book.agents {
+        if roles.len() >= HUB_DEFAULT_ROLES.len() {
+            break;
+        }
+        if !seen.contains(&agent.id)
+            && role_is_linked_in_scope(conn, agent, project_id, workspace_id)?
+        {
+            seen.insert(agent.id.clone());
+            roles.push(agent.id.clone());
         }
     }
-    roles
+    Ok(roles)
 }
 
 fn standby_for_model(model: Option<&str>) -> bool {
@@ -1162,6 +1191,107 @@ impl VibexUseService {
             ))
     }
 
+    /// The one Team-chat scope for a project. Each project has its own group
+    /// chat: a hub already enabled for the project wins, then the workspace
+    /// with the most linked agents, then the project's first workspace. The
+    /// fallback keeps the project's chat entry visible before the owner enables
+    /// it or links a chat, so projects never borrow another project's hub.
+    pub fn hub_scope_for_project(
+        &self,
+        project_id: &str,
+    ) -> VibexResult<Option<HubScopeCandidate>> {
+        validate_scope_id(project_id, "project")?;
+        let book = self.hierarchy_snapshot()?;
+        let conn = self.open()?;
+        let mut scopes: BTreeMap<(String, String), (String, u32)> = BTreeMap::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT workspace_id, root_path
+                     FROM workspaces
+                     WHERE project_id = ?1 AND deleted_at_ms IS NULL
+                     ORDER BY created_at_ms, workspace_id",
+                )
+                .map_err(|_| hub_storage())?;
+            let rows = stmt
+                .query_map([project_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|_| hub_storage())?;
+            for row in rows {
+                let (workspace_id, root_path) = row.map_err(|_| hub_storage())?;
+                scopes.insert(
+                    (project_id.to_owned(), workspace_id),
+                    (root_path, 0),
+                );
+            }
+        }
+        for agent in &book.agents {
+            if !agent.enabled {
+                continue;
+            }
+            let Some(session_id) = &agent.session_id else {
+                continue;
+            };
+            let Some(session) =
+                SessionRepository::get(&conn, session_id).map_err(|_| hub_storage())?
+            else {
+                continue;
+            };
+            if session.project_id.as_str() != project_id
+                || session.deleted_at_ms.is_some()
+                || session.archived_at_ms.is_some()
+            {
+                continue;
+            }
+            let entry = scopes
+                .entry((
+                    session.project_id.as_str().to_owned(),
+                    session.workspace_id.as_str().to_owned(),
+                ))
+                .or_insert_with(|| (session.workspace_root.clone(), 0));
+            entry.1 = entry.1.saturating_add(1);
+        }
+        let mut hub_priority: BTreeMap<String, u8> = BTreeMap::new();
+        if hub_tables_exist(&conn)? {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT workspace_id, enabled
+                     FROM cryosphere_comm_state_v1
+                     WHERE project_id = ?1",
+                )
+                .map_err(|_| hub_storage())?;
+            let rows = stmt
+                .query_map([project_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })
+                .map_err(|_| hub_storage())?;
+            for row in rows {
+                let (workspace_id, enabled) = row.map_err(|_| hub_storage())?;
+                hub_priority.insert(workspace_id, if enabled != 0 { 2 } else { 1 });
+            }
+        }
+        Ok(scopes
+            .into_iter()
+            .max_by_key(|((_, workspace), (_, count))| {
+                (
+                    hub_priority.get(workspace).copied().unwrap_or(0),
+                    *count,
+                    workspace.clone(),
+                )
+            })
+            .map(
+                |((project_id, workspace_id), (workspace_root, linked_agents))| {
+                    HubScopeCandidate {
+                        project_id,
+                        workspace_id,
+                        workspace_root,
+                        linked_agents,
+                    }
+                },
+            ))
+    }
+
     /// Enable (or re-enable) a hub for one project/workspace. Fresh hubs get
     /// the five primary model roles when `role_ids` is empty and the eight
     /// default public channels. This is an owner-only local operation.
@@ -1227,8 +1357,9 @@ impl VibexUseService {
         }
 
         let book = self.hierarchy_snapshot()?;
+        let conn = self.open()?;
         let mut selected = if role_ids.is_empty() {
-            default_hub_roles(&book)
+            default_hub_roles(&conn, &book, project_id, workspace_id)?
         } else {
             let mut seen = BTreeSet::new();
             let mut values = Vec::new();
@@ -1250,7 +1381,6 @@ impl VibexUseService {
         if selected.is_empty() {
             return Err(hub_invalid("Choose at least one enabled agent role."));
         }
-        let conn = self.open()?;
         let mut linked = 0usize;
         for role_id in &selected {
             let Some(agent) = book.agents.iter().find(|agent| agent.id == *role_id) else {

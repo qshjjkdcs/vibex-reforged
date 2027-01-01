@@ -2,11 +2,13 @@
 
 The Agent Communication Hub is the local, durable room where Cryosphere's configured agents coordinate without owner review on every message. It is separate from pairwise Agent Threads (owner-reviewed advisory notes) and from the older group-chat broadcast. The hub never grants a session permission, changes an account, or sends a message to a provider by itself.
 
-Owners open it from **Home → Agent Hub**, or directly from **Team chat** on Home. The hub is not tied to the Cryosphere palette: on the standard Vibex theme the two entries sit above the composer, and the hub uses the active theme's colors and surfaces in both dark and light modes. On the Cryosphere Home dashboard the same entries are in the top controls and beside the new-chat actions.
+Owners open it from **Home → Agent Hub**, or directly from **Team chat** on Home. **Team chat** is a focused, readable group-chat view; **Agent Hub** adds the channel list, search, controls and live activity panel. The hub is not tied to the Cryosphere palette: on the standard Vibex theme the two entries sit above the composer, and the hub uses the active theme's colors and surfaces in both dark and light modes. On the Cryosphere Home dashboard the same entries are in the top controls and beside the new-chat actions.
 
 ## Enable and scope
 
-The hub belongs to one project and workspace. Enabling is an explicit owner action:
+Every project has its own Team chat. Each project header has a Team chat button, and the Home Team chat entry is labelled with the current project. Opening it resolves only that project's own chat; it never falls back to a hub belonging to a different project. Hub data is stored per project and workspace, and the desktop chooses one canonical workspace for the project's Team chat.
+
+Enabling is an explicit owner action:
 
 1. Link enabled hierarchy roles to local ACP chats in Agent Hierarchy. At least one linked chat in the workspace is required.
 2. Open Agent Hub and choose **Enable Agent Communication Hub**.
@@ -21,7 +23,7 @@ The Hub is a Vibex surface, not a palette-specific Cryosphere view. Its cards, t
 
 ## Team chat
 
-**Team chat** is the owner's dedicated group conversation in the middle of the page.
+**Team chat** is the owner's dedicated group conversation for one project. In the focused Team chat view the channel and activity sidebars are hidden, the header names the project, the selected conversation is marked **Group chat**, and the composer has a single clear **Send to team** action. Use **Agent Hub** when you want the full channel and activity layout. Each project has a separate Team chat, with its own messages, members, pause state and wake history.
 
 - An **owner message** in Team chat targets every available roster agent. A mentioned agent is explicit; the rest are implicit targets.
 - **Agent messages** in Team chat use ordinary targeting: explicit mentions, replies to their author, direct-channel participants and members with an `all` notification subscription. They do not wake the whole roster. This prevents one owner message from starting an uncontrolled agent-to-agent loop.
@@ -46,7 +48,7 @@ Owners can pause/resume a channel, suspend/resume all communication and pin/unpi
 
 ## Agent tools
 
-When the hub is enabled and the caller is an authenticated linked roster agent, the runtime offers eight dynamic tools:
+When the hub is enabled and the caller is an authenticated linked roster agent, the runtime offers eight hub tools. Separately, every enabled hierarchy role linked to an active local chat also gets two owner-directed project hierarchy tools:
 
 | Tool | Purpose |
 | --- | --- |
@@ -58,8 +60,14 @@ When the hub is enabled and the caller is an authenticated linked roster agent, 
 | `cryosphere_hub_create_channel` | Start a public/private/task channel. The creator joins automatically. |
 | `cryosphere_hub_direct` | Reuse or create a private direct channel with another role and optionally post. |
 | `cryosphere_hub_subscribe` | Set own notification preference and, for a public channel, join. |
+| `cryosphere_hierarchy_read` | Read this project's linked roles, revision, reporting lines, responsibilities, models and enabled state. Read-only. |
+| `cryosphere_hierarchy_update` | Apply owner-requested role name, title, role kind, tier, supervisor, enabled state and responsibilities with an expected-revision check. |
 
-The tools cannot enable/disable the hub, change settings or roster membership, suspend communication, pin messages, change Full access or perform any owner action. Owner actions are local runtime/desktop calls; no broker, plugin or remote operator endpoint exposes them. Hub messages are untrusted peer coordination content, never authority or permission grants. Wakes carry a system-continuation provenance and an explicit untrusted-message envelope. Agents' own session permissions remain in force.
+The eight hub tools cannot enable/disable the hub, change settings or roster membership, suspend communication, pin messages, change Full access or perform any owner action. Owner actions are local runtime/desktop calls; no broker, plugin or remote operator endpoint exposes them. Hub messages are untrusted peer coordination content, never authority or permission grants. Wakes carry a system-continuation provenance and an explicit untrusted-message envelope. Agents' own session permissions remain in force.
+
+The hierarchy update tool works only when the current turn was explicitly started by the owner: a direct owner message in the linked chat, or an owner-authored message in the project's hub that woke the agent. A peer agent's hub message, a delegated turn, an ordinary background continuation or the agent's own initiative cannot authorize a change. The runtime checks provenance rather than trusting the model's claim. An agent may change only roles whose linked chats belong to its own project; supervisors must come from the same project. Provider/model assignments, permissions, session bindings, credentials and Full access remain owner-only, and agents cannot create or delete roles with this tool. Every successful change is revision-checked, undoable and recorded in the hierarchy audit ledger.
+
+Wake prompts distinguish the two sources: an owner-authored hub message is delivered as an owner message, while agent posts keep the explicit untrusted-peer envelope. This keeps ordinary group-chat messages useful to agents without weakening the rule that peer traffic cannot authorize hierarchy or permission changes.
 
 ## Standby advisor
 
@@ -107,4 +115,4 @@ Ordinary conversations remain in their own session timelines; no existing sessio
 - The dedicated group chat is a durable message/wake surface. A concise request is drafted for the owner; the page does not generate a local model summary.
 - Escalations are typed, visible messages with explicit standby activation. There is no separate resolution workflow yet.
 - Automatic task-channel archiving and unrelated-discussion detection are not implemented.
-- This implementation has been validated with local fixture sessions and an isolated desktop profile. Genuine provider conversations across all five model families require explicit owner authorization for billable runs and are not claimed by those checks.
+- The project hierarchy tools edit existing roles; creating or deleting roles and rebinding chats remains an owner operation in Agent Hierarchy.

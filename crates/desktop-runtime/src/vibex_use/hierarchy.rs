@@ -36,10 +36,27 @@ fn unavailable() -> VibexError {
 pub enum RoleKind {
     ChiefOrchestrator,
     ChiefTechnicalAdvisor,
+    ChiefOrchestratorAndAdvisor,
     Manager,
     #[default]
     Specialist,
     Custom,
+}
+
+impl RoleKind {
+    fn has_orchestrator_authority(self) -> bool {
+        matches!(
+            self,
+            Self::ChiefOrchestrator | Self::ChiefOrchestratorAndAdvisor
+        )
+    }
+
+    fn covers_technical_advisory(self) -> bool {
+        matches!(
+            self,
+            Self::ChiefTechnicalAdvisor | Self::ChiefOrchestratorAndAdvisor
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -681,8 +698,8 @@ pub fn builtin_presets() -> Vec<HierarchyPreset> {
                     agent.adaptive_reasoning = true;
                     agent.limits.daily_tokens = Some(500_000);
                     agent.limits.monthly_tokens = Some(5_000_000);
-                    if agent.role_kind != RoleKind::ChiefOrchestrator
-                        && agent.role_kind != RoleKind::ChiefTechnicalAdvisor
+                    if !agent.role_kind.has_orchestrator_authority()
+                        && !agent.role_kind.covers_technical_advisory()
                     {
                         agent.switching = SwitchPolicy::Automatic;
                         agent.approval_required = false;
@@ -713,7 +730,7 @@ pub fn builtin_presets() -> Vec<HierarchyPreset> {
             "Every role outside the Orchestrator requires owner approval for changes; the Technical Advisor keeps a fixed model.",
             |agents, _| {
                 for agent in agents.iter_mut() {
-                    if agent.role_kind == RoleKind::ChiefTechnicalAdvisor {
+                    if agent.role_kind.covers_technical_advisory() {
                         agent.switching = SwitchPolicy::Manual;
                         agent.adaptive_reasoning = false;
                         agent.approval_required = true;
@@ -1106,13 +1123,13 @@ pub fn validate_agents(
     }
     if !agents
         .iter()
-        .any(|a| a.enabled && a.role_kind == RoleKind::ChiefOrchestrator)
+        .any(|a| a.enabled && a.role_kind.has_orchestrator_authority())
     {
         errors.push("Keep at least one enabled Chief Orchestrator.".into());
     }
     if !agents
         .iter()
-        .any(|a| a.enabled && a.role_kind == RoleKind::ChiefTechnicalAdvisor)
+        .any(|a| a.enabled && a.role_kind.covers_technical_advisory())
     {
         errors.push("Keep at least one enabled Chief Technical Advisor for independent review.".into());
     }
@@ -1288,7 +1305,7 @@ pub struct HierarchyAuditEntry {
     pub detail: String,
 }
 
-fn audit(
+pub(super) fn audit(
     conn: &DbConnection,
     kind: &str,
     agent_id: Option<&str>,
@@ -1577,7 +1594,7 @@ pub(super) fn delegation_plan_with(
             ),
         );
     }
-    if caller.role_kind != RoleKind::ChiefOrchestrator
+    if !caller.role_kind.has_orchestrator_authority()
         && !reports_to(&book, &caller.id, target)
     {
         return deny(
@@ -2527,6 +2544,25 @@ mod tests {
         agents[2].tier = 1;
         let check = validate_agents(&agents, &WorkforceSettings::default(), None);
         assert!(!check.ok);
+    }
+
+    #[test]
+    fn combined_chief_orchestrator_and_advisor_covers_both_essential_roles() {
+        let recommended = recommended_agents();
+        let mut chief = recommended[0].clone();
+        chief.role_kind = RoleKind::ChiefOrchestratorAndAdvisor;
+        let mut lead = recommended
+            .into_iter()
+            .find(|agent| agent.id == "lead-developer")
+            .unwrap();
+        lead.supervisor = Some(chief.id.clone());
+        lead.tier = 2;
+        let agents = vec![chief, lead];
+
+        let check = validate_agents(&agents, &WorkforceSettings::default(), None);
+        assert!(check.ok, "{:?}", check.errors);
+        assert!(agents[0].role_kind.has_orchestrator_authority());
+        assert!(agents[0].role_kind.covers_technical_advisory());
     }
 
     #[test]

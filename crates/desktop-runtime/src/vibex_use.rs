@@ -71,6 +71,7 @@ pub mod compatibility;
 pub mod comm_hub;
 pub mod group_chat;
 pub mod hierarchy;
+mod hierarchy_agent;
 pub mod inbox;
 mod budget;
 mod forge;
@@ -7019,6 +7020,9 @@ impl VibexUseToolHost for VibexUseService {
         if !read_only_run && self.comm_hub_participant(actor) {
             defs.extend(comm_hub::tools::definitions());
         }
+        if !read_only_run && self.project_hierarchy_participant(actor) {
+            defs.extend(hierarchy_agent::definitions());
+        }
         defs
     }
 
@@ -7038,6 +7042,12 @@ impl VibexUseToolHost for VibexUseService {
             }
             if comm_hub::tools::TOOLS.contains(&name) {
                 return self.comm_hub_tool(&actor, name, arguments).map(Some);
+            }
+            if hierarchy_agent::TOOLS.contains(&name) {
+                return self
+                    .hierarchy_agent_tool(&actor, name, arguments)
+                    .await
+                    .map(Some);
             }
             if vibex_config_switch::is_plugin_authoring_tool(name) {
                 let value = self

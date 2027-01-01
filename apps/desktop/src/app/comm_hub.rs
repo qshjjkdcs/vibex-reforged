@@ -14,6 +14,10 @@ use vibex_desktop_runtime::{
 
 pub(super) struct CommHubPanel {
     pub open: bool,
+    /// The project whose Team chat the owner opened. Each project resolves its
+    /// own scope rather than borrowing whichever hub is busiest globally.
+    scope_project_id: Option<String>,
+    team_only: bool,
     scope: Option<HubScopeCandidate>,
     snapshot: Option<HubSnapshot>,
     channel_id: Option<String>,
@@ -44,6 +48,8 @@ impl Default for CommHubPanel {
     fn default() -> Self {
         Self {
             open: false,
+            scope_project_id: None,
+            team_only: false,
             scope: None,
             snapshot: None,
             channel_id: None,
@@ -270,7 +276,23 @@ fn hub_reply_context(page: &HubPage, id: &str) -> Option<(String, String)> {
 }
 
 impl VibexWorkbench {
+    fn comm_hub_scope_project_name(&self) -> Option<String> {
+        let project_id = self
+            .comm_hub
+            .scope
+            .as_ref()
+            .map(|scope| scope.project_id.as_str())
+            .or(self.comm_hub.scope_project_id.as_deref())?;
+        self.workspaces
+            .iter()
+            .find(|(project, _)| project.id.as_str() == project_id)
+            .map(|(project, _)| self.sidebar_project_display_name(project))
+    }
+
     fn comm_hub_scope_label(&self) -> String {
+        if let Some(project) = self.comm_hub_scope_project_name() {
+            return project;
+        }
         self.comm_hub
             .scope
             .as_ref()
@@ -295,6 +317,31 @@ impl VibexWorkbench {
     /// it must remain reachable under every active Vibex palette.
     pub(super) fn home_hub_actions(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
+        let project_label = self
+            .new_session_workspace
+            .project_id
+            .as_ref()
+            .and_then(|project_id| {
+                self.workspaces
+                    .iter()
+                    .find(|(project, _)| project.id.as_str() == project_id.as_str())
+                    .map(|(project, _)| self.sidebar_project_display_name(project))
+            });
+        let team_label = project_label
+            .as_ref()
+            .map(|project| format!("Team chat · {project}"))
+            .unwrap_or_else(|| "Team chat".to_owned());
+        let team_tooltip = project_label
+            .as_ref()
+            .map(|project| {
+                format!(
+                    "Open the Team chat for {project}. Every project has its own separate group chat."
+                )
+            })
+            .unwrap_or_else(|| {
+                "Open this project's Team chat. Every project has its own separate group chat."
+                    .to_owned()
+            });
         h_flex()
             .w_full()
             .min_w_0()
@@ -306,10 +353,10 @@ impl VibexWorkbench {
                 Button::new("vibex-team-chat")
                     .small()
                     .ghost()
-                    .label("Team chat")
-                    .tooltip("Open the Agent Communication Hub Team chat")
+                    .label(team_label)
+                    .tooltip(team_tooltip)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_comm_hub(window, cx)
+                        this.open_team_chat(window, cx)
                     })),
             )
             .child(
@@ -317,6 +364,7 @@ impl VibexWorkbench {
                     .small()
                     .ghost()
                     .label("Agent Hub")
+                    .tooltip("Open channels, search and live agent activity for this project")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_comm_hub(window, cx)
                     })),
@@ -326,12 +374,45 @@ impl VibexWorkbench {
                     .min_w_0()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Talk to all agents together or open the hub"),
+                    .child("Each project has its own Team chat. Agent Hub adds channels and activity."),
             )
             .into_any_element()
     }
 
     pub(super) fn open_comm_hub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let project_id = self
+            .new_session_workspace
+            .project_id
+            .as_ref()
+            .map(|project| project.as_str().to_owned());
+        self.open_comm_hub_scoped(project_id, false, window, cx);
+    }
+
+    pub(super) fn open_team_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let project_id = self
+            .new_session_workspace
+            .project_id
+            .as_ref()
+            .map(|project| project.as_str().to_owned());
+        self.open_comm_hub_scoped(project_id, true, window, cx);
+    }
+
+    pub(super) fn open_team_chat_for_project(
+        &mut self,
+        project_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_comm_hub_scoped(Some(project_id), true, window, cx);
+    }
+
+    fn open_comm_hub_scoped(
+        &mut self,
+        project_id: Option<String>,
+        team_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.local_authority().is_none() {
             return;
         }
@@ -340,8 +421,10 @@ impl VibexWorkbench {
         self.threads.open = false;
         self.hierarchy.open = false;
         self.comm_hub.open = true;
-        // Resolve the preferred linked workspace afresh so switching projects
-        // does not leave the page pointed at a previous workspace's hub.
+        self.comm_hub.scope_project_id = project_id;
+        self.comm_hub.team_only = team_only;
+        // Resolve this project's own workspace afresh so switching projects
+        // never leaves the page pointed at another project's hub.
         self.comm_hub.scope = None;
         self.comm_hub.channel_id = None;
         self.comm_hub.page = None;
@@ -422,7 +505,12 @@ impl VibexWorkbench {
         let generation = self.comm_hub.generation.wrapping_add(1);
         self.comm_hub.generation = generation;
         let scope = self.comm_hub.scope.clone();
-        let requested_channel = self.comm_hub.channel_id.clone();
+        let scope_project_id = self.comm_hub.scope_project_id.clone();
+        let requested_channel = if self.comm_hub.team_only {
+            None
+        } else {
+            self.comm_hub.channel_id.clone()
+        };
         let before = self
             .comm_hub
             .anchor_seq
@@ -434,7 +522,10 @@ impl VibexWorkbench {
         let runner = gpui_tokio::Tokio::spawn(cx, async move {
             let scope = match scope {
                 Some(scope) => Some(scope),
-                None => service.hub_preferred_scope()?,
+                None => match scope_project_id.as_deref() {
+                    Some(project_id) => service.hub_scope_for_project(project_id)?,
+                    None => service.hub_preferred_scope()?,
+                },
             };
             let Some(scope) = scope else {
                 return Ok::<_, vibex_core::VibexError>((None, None, None, None));
@@ -925,7 +1016,7 @@ impl VibexWorkbench {
                 .text_xs()
                 .font_semibold()
                 .text_color(theme.muted_foreground)
-                .child("TEAM"),
+                .child("GROUP CHAT"),
         );
         if let Some(team) = team {
             list = list.child(self.comm_hub_channel_row(team, selected, cx));
@@ -1020,6 +1111,8 @@ impl VibexWorkbench {
             "Archived".to_owned()
         } else if channel.paused_at_ms.is_some() {
             "Paused".to_owned()
+        } else if channel.kind == HubChannelKind::Team {
+            format!("Group chat · {} agents", channel.members.len())
         } else if channel.private {
             format!("Private · {} members", channel.members.len())
         } else if channel.task_ref.is_some() {
@@ -1634,7 +1727,7 @@ impl VibexWorkbench {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(if channel.kind == HubChannelKind::Team {
-                                "Send a Team chat message to wake the available agents."
+                                "No messages yet. Send a message to start this project's Team chat."
                             } else {
                                 "This conversation is ready. Mention an agent or reply to start it."
                             }),
@@ -1780,10 +1873,10 @@ impl VibexWorkbench {
                     .child(
                         Button::new("comm-hub-send")
                             .small()
-                            .label(if is_team {
-                                "Send to team"
-                            } else if self.comm_hub.sending {
+                            .label(if self.comm_hub.sending {
                                 "Sending"
+                            } else if is_team {
+                                "Send to team"
                             } else {
                                 "Send"
                             })
@@ -1821,6 +1914,8 @@ impl VibexWorkbench {
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
         let theme = cx.theme().clone();
+        let team_only = self.comm_hub.team_only;
+        let scope_label = self.comm_hub_scope_label();
         let enabled = self
             .comm_hub
             .snapshot
@@ -1863,7 +1958,11 @@ impl VibexWorkbench {
                                 div()
                                     .text_lg()
                                     .font_semibold()
-                                    .child("Agent Communication Hub"),
+                                    .child(if team_only {
+                                        "Team chat"
+                                    } else {
+                                        "Agent Communication Hub"
+                                    }),
                             )
                             .child(
                                 div()
@@ -1872,7 +1971,13 @@ impl VibexWorkbench {
                                     .truncate()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(self.comm_hub_scope_label()),
+                                    .child(if team_only {
+                                        format!(
+                                            "{scope_label} · Group chat for this project only"
+                                        )
+                                    } else {
+                                        scope_label.clone()
+                                    }),
                             ),
                     )
                     .child(div().flex_1())
@@ -1941,32 +2046,34 @@ impl VibexWorkbench {
                             .disabled(self.comm_hub.pending.is_some())
                             .on_click(cx.listener(|this, _, _, cx| this.comm_hub_refresh(cx))),
                     )
-                    .child(
-                        Button::new("comm-hub-panels-narrow")
-                            .small()
-                            .ghost()
-                            .label("Narrow panels")
-                            .tooltip("Make the conversation and activity panels narrower")
-                            .disabled(self.comm_hub.side_width <= 220.0)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.comm_hub.side_width =
-                                    (this.comm_hub.side_width - 24.0).max(208.0);
-                                cx.notify()
-                            })),
-                    )
-                    .child(
-                        Button::new("comm-hub-panels-wide")
-                            .small()
-                            .ghost()
-                            .label("Wide panels")
-                            .tooltip("Make the conversation and activity panels wider")
-                            .disabled(self.comm_hub.side_width >= 360.0)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.comm_hub.side_width =
-                                    (this.comm_hub.side_width + 24.0).min(376.0);
-                                cx.notify()
-                            })),
-                    ),
+                    .when(!team_only, |row| {
+                        row.child(
+                            Button::new("comm-hub-panels-narrow")
+                                .small()
+                                .ghost()
+                                .label("Narrow panels")
+                                .tooltip("Make the conversation and activity panels narrower")
+                                .disabled(self.comm_hub.side_width <= 220.0)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.comm_hub.side_width =
+                                        (this.comm_hub.side_width - 24.0).max(208.0);
+                                    cx.notify()
+                                })),
+                        )
+                        .child(
+                            Button::new("comm-hub-panels-wide")
+                                .small()
+                                .ghost()
+                                .label("Wide panels")
+                                .tooltip("Make the conversation and activity panels wider")
+                                .disabled(self.comm_hub.side_width >= 360.0)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.comm_hub.side_width =
+                                        (this.comm_hub.side_width + 24.0).min(376.0);
+                                    cx.notify()
+                                })),
+                        )
+                    }),
             );
         if let Some(error) = &self.comm_hub.error {
             page = page.child(
@@ -2085,13 +2192,21 @@ impl VibexWorkbench {
                     div()
                         .text_xl()
                         .font_semibold()
-                        .child("A shared room for your agents"),
+                        .child(if team_only {
+                            "Start this project's Team chat"
+                        } else {
+                            "A shared room for your agents"
+                        }),
                 )
                 .child(
                     div()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child("Enable the Agent Communication Hub to give configured agents durable channels, direct conversations and a Team chat where you can address the whole group. Agents keep their own workspace permissions."),
+                        .child(if team_only {
+                            "Enable the shared group chat for this project. It has its own conversation and roster, separate from every other project. Agents keep their own workspace permissions."
+                        } else {
+                            "Enable the Agent Communication Hub to give configured agents durable channels, direct conversations and a Team chat where you can address the whole group. Agents keep their own workspace permissions."
+                        }),
                 )
                 .child(
                     v_flex()
@@ -2105,11 +2220,22 @@ impl VibexWorkbench {
                                 .text_xs()
                                 .font_semibold()
                                 .text_color(theme.muted_foreground)
-                                .child("SCOPE"),
+                                .child(if team_only {
+                                    "THIS PROJECT'S CHAT"
+                                } else {
+                                    "PROJECT AND WORKSPACE"
+                                }),
                         )
                         .child(
                             div()
                                 .text_sm()
+                                .font_semibold()
+                                .child(scope_label.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
                                 .child(if let Some(scope) = scope {
                                     format!(
                                         "{} · {} linked agents",
@@ -2121,7 +2247,7 @@ impl VibexWorkbench {
                                         scope.linked_agents
                                     )
                                 } else {
-                                    "No linked workspace yet".into()
+                                    "No workspace is available for this project yet.".into()
                                 }),
                         ),
                 )
@@ -2136,7 +2262,11 @@ impl VibexWorkbench {
                                 .child("What enabling sets up"),
                         )
                         .child(hub_text(
-                            "The configured primary agents become the hub roster. Team chat plus eight working channels are created, with notification defaults that limit waking. Duplicate messages, wake budgets and consecutive agent messages are bounded.",
+                            if team_only {
+                                "Only this project's linked agents join its Team chat. The full Agent Hub also adds eight working channels, search and live activity. Duplicate messages, wake budgets and consecutive agent messages remain bounded."
+                            } else {
+                                "The configured primary agents become the hub roster. Team chat plus eight working channels are created, with notification defaults that limit waking. Duplicate messages, wake budgets and consecutive agent messages are bounded."
+                            },
                             cx,
                         ))
                         .child(hub_text(
@@ -2145,6 +2275,7 @@ impl VibexWorkbench {
                         )),
                 );
             if scope.is_some() {
+                let linked_agents = scope.map(|scope| scope.linked_agents).unwrap_or(0);
                 card = card.child(
                     h_flex()
                         .w_full()
@@ -2152,8 +2283,12 @@ impl VibexWorkbench {
                         .flex_wrap()
                         .child(
                             Button::new("comm-hub-enable")
-                                .label("Enable Agent Communication Hub")
-                                .disabled(self.comm_hub.busy)
+                                .label(if team_only {
+                                    "Enable Team chat"
+                                } else {
+                                    "Enable Agent Communication Hub"
+                                })
+                                .disabled(self.comm_hub.busy || linked_agents == 0)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.comm_hub_enable(cx)
                                 })),
@@ -2168,6 +2303,14 @@ impl VibexWorkbench {
                                 })),
                         ),
                 );
+                if linked_agents == 0 {
+                    card = card.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.warning)
+                            .child("Link at least one enabled agent in this project to a local chat in Agent Hierarchy, then try again."),
+                    );
+                }
             } else {
                 card = card
                     .child(
@@ -2190,25 +2333,16 @@ impl VibexWorkbench {
             return page.into_any_element();
         };
         let selected = self.comm_hub_selected_channel().cloned();
-        let columns = h_flex()
-            .w_full()
+        let mut center = v_flex()
             .flex_1()
-            .min_h_0()
             .min_w_0()
-            .items_start()
-            .gap_2()
-            .child(self.comm_hub_sidebar(cx))
-            .child({
-                let mut center = v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .h_full()
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme::semantic_color("card", theme.is_dark()));
-                center = center.child(
+            .min_h_0()
+            .h_full()
+            .rounded(theme.radius_lg)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme::semantic_color("card", theme.is_dark()));
+        center = center.child(
                     v_flex()
                         .w_full()
                         .min_w_0()
@@ -2253,6 +2387,12 @@ impl VibexWorkbench {
                                         .as_ref()
                                         .is_some_and(|channel| channel.task_ref.is_some()),
                                     |row| row.child(hub_badge("Task", theme.info, cx)),
+                                )
+                                .when(
+                                    selected.as_ref().is_some_and(|channel| {
+                                        channel.kind == HubChannelKind::Team
+                                    }),
+                                    |row| row.child(hub_badge("Group chat", theme.info, cx)),
                                 )
                                 .when(self.comm_hub.anchor_seq.is_some(), |row| {
                                     row.child(
@@ -2330,7 +2470,14 @@ impl VibexWorkbench {
                                     selected
                                         .as_ref()
                                         .map(|channel| {
-                                            let mut parts = vec![channel.topic.clone()];
+                                            let mut parts = vec![if channel.kind
+                                                == HubChannelKind::Team
+                                            {
+                                                "Shared group conversation for this project only."
+                                                    .to_owned()
+                                            } else {
+                                                channel.topic.clone()
+                                            }];
                                             if let Some(task) = channel.task_ref.as_deref() {
                                                 parts.push(format!("Task: {task}"));
                                             }
@@ -2347,8 +2494,8 @@ impl VibexWorkbench {
                                         .unwrap_or_default(),
                                 ),
                         ),
-                );
-                center = center.child(
+        );
+        center = center.child(
                     h_flex()
                         .w_full()
                         .min_w_0()
@@ -2379,21 +2526,32 @@ impl VibexWorkbench {
                                     this.comm_hub_clear_search(window, cx)
                                 })),
                         ),
-                );
-                if self.comm_hub.search.is_some() {
-                    center = center.child(
-                        div()
-                            .px_2()
-                            .pt_2()
-                            .child(self.comm_hub_search_results(cx)),
-                    );
-                }
-                center = center
-                    .child(self.comm_hub_feed(cx))
-                    .child(self.comm_hub_composer(cx));
-                center.into_any_element()
-            })
-            .child(self.comm_hub_activity(cx));
+        );
+        if self.comm_hub.search.is_some() {
+            center = center.child(
+                div()
+                    .px_2()
+                    .pt_2()
+                    .child(self.comm_hub_search_results(cx)),
+            );
+        }
+        center = center
+            .child(self.comm_hub_feed(cx))
+            .child(self.comm_hub_composer(cx));
+        let mut columns = h_flex()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .items_start()
+            .gap_2();
+        if !team_only {
+            columns = columns.child(self.comm_hub_sidebar(cx));
+        }
+        columns = columns.child(center.into_any_element());
+        if !team_only {
+            columns = columns.child(self.comm_hub_activity(cx));
+        }
         page = page.child(columns);
         page.into_any_element()
     }

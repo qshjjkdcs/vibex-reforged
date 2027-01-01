@@ -7567,6 +7567,7 @@ impl VibexWorkbench {
         let click_rt_id = runtime_id.clone();
         let new_session_project_id = project_id.clone();
         let new_session_rt_id = runtime_id.clone();
+        let team_chat_project_id = project_id_string.clone();
         let batch_ids = project_session_ids.clone();
         let project_menu_target = SidebarProjectMenuTarget {
             runtime_id: runtime_id.clone(),
@@ -7588,6 +7589,7 @@ impl VibexWorkbench {
         let locale = self.resolved_locale();
         let project_actions_label = sidebar_project_actions_label(locale, &project_name);
         let new_session_label = sidebar_new_session_for_project_label(locale, &project_name);
+        let team_chat_label = format!("Team chat · {project_name}");
         let project_toggle_label = if project_was_collapsed {
             locale::text("Expand project", "展开项目", "展開專案")
         } else {
@@ -8070,6 +8072,30 @@ impl VibexWorkbench {
                                 })
                                 .anchor(gpui::Anchor::TopRight),
                             )
+                            .when(is_focal, |this| {
+                                this.child(
+                                    Button::new(rt.scoped_raw_id(format!(
+                                        "sidebar-project-team-chat-{project_id_string}"
+                                    )))
+                                    .xsmall()
+                                    .with_variant(sidebar_ghost_variant(cx))
+                                    .compact()
+                                    .w(px(24.0))
+                                    .h(px(24.0))
+                                    .icon(IconName::Bot)
+                                    .tooltip(team_chat_label.clone())
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.open_team_chat_for_project(
+                                                team_chat_project_id.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                                )
+                            })
                             .child(
                                 Button::new(rt.scoped_raw_id(format!(
                                     "sidebar-project-new-{project_id_string}"
